@@ -58,9 +58,11 @@ describe("custom.tool.session-move.disable", () => {
 
       yield* CustomDisableSessionMovePlugin.Plugin.effect(plugins)
       expect(yield* names).not.toContain("move")
-      const after = context(Session.ID.make("ses_missing"))
-      yield* hooks.trigger("session", "context", after)
-      expect(after.system.some((part) => part.text.includes("tools.opencode.session.move"))).toBe(false)
+      for (const hook of ["context", "compaction", "generate"] as const) {
+        const after = context(Session.ID.make("ses_missing"))
+        yield* hooks.trigger("session", hook, after)
+        expect(after.system.some((part) => part.text.includes("tools.opencode.session.move"))).toBe(false)
+      }
     }),
   )
 })

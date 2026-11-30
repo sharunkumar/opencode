@@ -2,7 +2,7 @@
 
 ## Skill Auto-Load
 
-The plugin `custom.skills.auto-load` adds named skills to the system prompts of main sessions. It removes those skills from `available_skills`. Configure it with `{ "plugins": [{ "package": "custom.skills.auto-load", "options": { "skills": ["a", "b"] } }] }`.
+The plugin `custom.skills.auto-load` adds named local skills to the system prompts of main sessions. It removes those skills from `available_skills`. It reads inline `skill.content` only, so lazy MCP skills are not supported. Configure it with `{ "plugins": [{ "package": "custom.skills.auto-load", "options": { "skills": ["a", "b"] } }] }`.
 
 ## Builtin Plugin Options
 
