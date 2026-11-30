@@ -64,14 +64,16 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
       Effect.gen(function* () {
         const name = prepared.get(attachment.id)
         if (name !== undefined) return { id: attachment.id, name, mention: attachment.mention }
-        const skill = yield* roots.skill(request.session.id, attachment.id)
+        const primary = yield* skillService.get(attachment.id)
+        const skill = primary ?? (yield* roots.skill(request.session.id, attachment.id))
         if (!skill) return yield* new SkillNotFoundError({ skill: attachment.id })
         prepared.set(skill.id, skill.name)
-        const files = yield* skillService.files(skill.id)
+        const content = primary ? yield* skillService.instructions(skill.id) : skill.content
+        const files = primary ? yield* skillService.files(skill.id) : undefined
         return {
           id: skill.id,
           name: skill.name,
-          text: (yield* Skill.prepare(fs, skill, files).pipe(Effect.orDie)).output,
+          text: (yield* Skill.prepare(fs, { ...skill, content }, files).pipe(Effect.orDie)).output,
           mention: attachment.mention,
         }
       }),

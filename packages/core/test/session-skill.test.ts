@@ -1,7 +1,7 @@
 import type { FileSystem } from "@opencode/core/filesystem"
 import path from "path"
 import { describe, expect } from "bun:test"
-import { Duration, Effect, Layer, LayerMap } from "effect"
+import { Duration, Effect, Layer } from "effect"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -11,6 +11,7 @@ import { Config } from "@opencode/core/config"
 import { Image } from "@opencode/core/image"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Project } from "@opencode/core/project"
 import { Plugin } from "@opencode/core/plugin"
@@ -46,7 +47,7 @@ const locations = makeGlobalNode({
     LocationServiceMap.Service,
     Effect.gen(function* () {
       const store = yield* SessionStore.Service
-      return yield* LayerMap.make(
+      return yield* makeLocationServiceMap(
         (ref: Location.Ref) =>
           // These tests need skill activation and prompt preparation from the same location services.
           // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
@@ -91,6 +92,7 @@ const it = testEffect(
       Bus.node,
       SessionProjector.node,
       SessionStore.node,
+      SessionInbox.node,
       Session.node,
       LocationServiceMap.node,
     ]),

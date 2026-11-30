@@ -4,16 +4,18 @@ import type { Session } from "@opencode/schema/session"
 import { Effect } from "effect"
 import { Instance } from "../instance/service.js"
 import { Plugin } from "../plugin/service.js"
-import type { Skill } from "../skill.js"
+import { Skill } from "../skill.js"
 import { SkillNotFoundError } from "./error.js"
 import { SessionRoots } from "./roots.js"
 
 export const get = Effect.fn("SessionSkill.get")(function* (input: { session: Session.Info; skill: Skill.ID }) {
   const instances = yield* Instance.Service
-  const roots = yield* Plugin.awaitActivation.pipe(
-    Effect.andThen(SessionRoots.Service),
+  const [skills, roots] = yield* Plugin.awaitActivation.pipe(
+    Effect.andThen(Effect.all([Skill.Service, SessionRoots.Service])),
     instances.provide(input.session),
   )
+  const primary = yield* skills.get(input.skill)
+  if (primary) return { ...primary, content: yield* skills.instructions(primary.id) }
   const skill = yield* roots.skill(input.session.id, input.skill)
   if (!skill) return yield* new SkillNotFoundError({ skill: input.skill })
   return skill
