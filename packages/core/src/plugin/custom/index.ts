@@ -7,9 +7,9 @@ import { CustomDisableSessionMovePlugin } from "./disable-session-move.js"
 import { CustomPullRequestsPlugin } from "./pull-requests.js"
 import { CustomRetitlePlugin } from "./retitle.js"
 import { CustomSessionRootsPlugin } from "./session-roots.js"
+import { CustomTabsPlugin } from "./tabs.js"
 import { CustomTaskResumePlugin } from "./task-resume.js"
 import { CustomTimeoutsPlugin } from "./timeouts.js"
-import { CustomTuiStatePlugin } from "./tui-state.js"
 
 export const Plugins = [
   CustomAutoLoadSkillsPlugin.Plugin,
@@ -21,5 +21,5 @@ export const Plugins = [
   CustomDisableSessionMovePlugin.Plugin,
   CustomSessionRootsPlugin.Plugin,
   CustomCancelHintsPlugin.Plugin,
-  CustomTuiStatePlugin.Plugin,
+  CustomTabsPlugin.Plugin,
 ] as const
