@@ -9,6 +9,7 @@ import { CustomRetitlePlugin } from "./retitle.js"
 import { CustomSessionRootsPlugin } from "./session-roots.js"
 import { CustomTaskResumePlugin } from "./task-resume.js"
 import { CustomTimeoutsPlugin } from "./timeouts.js"
+import { CustomTuiStatePlugin } from "./tui-state.js"
 
 export const Plugins = [
   CustomAutoLoadSkillsPlugin.Plugin,
@@ -20,4 +21,5 @@ export const Plugins = [
   CustomDisableSessionMovePlugin.Plugin,
   CustomSessionRootsPlugin.Plugin,
   CustomCancelHintsPlugin.Plugin,
+  CustomTuiStatePlugin.Plugin,
 ] as const

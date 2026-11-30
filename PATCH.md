@@ -176,6 +176,10 @@ A session has one working directory. It can also have `roots`: extra directories
 
 The plugin `custom.tool.session-move.disable` hides the `session_move` tool from models. Users can still move sessions.
 
+## TUI State Tool
+
+The plugin `custom.tool.tui-state` adds the `tui_state` tool. It lists, reads, and replaces the client-local TUI state files (`<state>/<channel>/tui/<key>.json`, for example `tabs`). It takes the same lock as the TUI. Running TUIs on the channel reload the change. It has no RPC.
+
 ## Instruction Filenames
 
 `InstructionDiscovery.filenames` lists the instruction files that load automatically: `AGENTS.md`, `CLAUDE.local.md`, `AGENTS.local.md`, and `PATCH.md`. The walk at startup and the walk at read time use this list.
