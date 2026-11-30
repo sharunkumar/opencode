@@ -14,6 +14,10 @@ describe("custom.tool.tui-state", () => {
       value: { global: { tabs: [] } },
     })
 
+    await Bun.write(path.join(tmp.path, "latest", "tui", "tabs.json"), JSON.stringify({ tabs: ["ses_other"] }))
+    expect(await run(tmp.path, { action: "get", key: "tabs" }, "ses_other")).toEqual({ value: { tabs: ["ses_other"] } })
+    await expect(run(tmp.path, { action: "get", key: "tabs" }, "ses_none")).rejects.toThrow("Could not detect")
+
     await run(tmp.path, { action: "set", channel: "dev", key: "layout", value: { open: true } })
     expect(await Bun.file(path.join(tmp.path, "dev", "tui", "layout.json")).json()).toEqual({ open: true })
     expect(await run(tmp.path, { action: "get", channel: "dev", key: "missing" })).toEqual({ value: undefined })

@@ -14,7 +14,8 @@ export const Input = Schema.Struct({
       "list: channels, or keys of a channel. get: read a key. set: replace a key's whole value (get it first, change it, then set it).",
   }),
   channel: Schema.optionalKey(Schema.String).annotate({
-    description: "TUI storage channel, such as dev or latest. Required for get and set, optional for list.",
+    description:
+      "TUI storage channel, such as dev or latest. Omit to use the channel whose open tabs include the current session.",
   }),
   key: Schema.optionalKey(Schema.String).annotate({ description: "State key, such as tabs or layout." }),
   value: Schema.optionalKey(Schema.Unknown).annotate({ description: "New JSON object for set." }),
@@ -37,8 +38,8 @@ export const Plugin = define({
         input: Input,
         output: Output,
         options: { namespace: "opencode", codemode: true },
-        execute: (input) =>
-          Effect.tryPromise(() => run(Global.Path.state, input)).pipe(
+        execute: (input, context) =>
+          Effect.tryPromise(() => run(Global.Path.state, input, context.sessionID)).pipe(
             Effect.map((output) => ({ output, content: JSON.stringify(output) })),
             Effect.mapError(toolFailure("tui_state failed")),
           ),
@@ -47,11 +48,11 @@ export const Plugin = define({
   }),
 })
 
-export async function run(root: string, input: Schema.Schema.Type<typeof Input>) {
+export async function run(root: string, input: Schema.Schema.Type<typeof Input>, sessionID?: string) {
   if (input.action === "list" && input.channel === undefined) {
     return { channels: await names(root, true) }
   }
-  const channel = segment(input.channel, "channel")
+  const channel = segment(input.channel ?? (await detectChannel(root, sessionID)), "channel")
   const directory = path.join(root, channel, "tui")
   if (input.action === "list") return { keys: (await names(directory, false)).map((name) => name.slice(0, -5)) }
 
@@ -75,6 +76,23 @@ export async function run(root: string, input: Schema.Schema.Type<typeof Input>)
     { dir: path.join(root, channel, "locks") },
   )
   return { value }
+}
+
+async function detectChannel(root: string, sessionID: string | undefined) {
+  if (sessionID === undefined) throw new Error("channel is required")
+  const found = await Promise.all(
+    (await names(root, true)).map(async (channel) => {
+      const text = await Bun.file(path.join(root, channel, "tui", "tabs.json")).text().catch(() => "")
+      return text.includes(sessionID) ? [channel] : []
+    }),
+  )
+  const channels = found.flat()
+  if (channels.length === 1) return channels[0]
+  throw new Error(
+    channels.length === 0
+      ? "Could not detect the channel: no channel has this session open. Pass channel."
+      : `Ambiguous channel (${channels.join(", ")}). Pass channel.`,
+  )
 }
 
 async function names(directory: string, directories: boolean) {
