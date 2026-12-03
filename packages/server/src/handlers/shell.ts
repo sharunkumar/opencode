@@ -13,14 +13,14 @@ export const ShellHandler = HttpApiBuilder.group(Api, "server.shell", (handlers)
     return handlers
       .handle(
         "shell.list",
-        Effect.fn(function* () {
+        Effect.fnUntraced(function* () {
           const shell = yield* Shell.Service
           return yield* response(shell.list())
         }),
       )
       .handle(
         "shell.create",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const shell = yield* Shell.Service
           const location = yield* Location.Service
           return yield* response(
@@ -34,7 +34,7 @@ export const ShellHandler = HttpApiBuilder.group(Api, "server.shell", (handlers)
       )
       .handle(
         "shell.get",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const shell = yield* Shell.Service
           return yield* response(
             shell
@@ -51,7 +51,7 @@ export const ShellHandler = HttpApiBuilder.group(Api, "server.shell", (handlers)
       )
       .handle(
         "shell.output",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const shell = yield* Shell.Service
           return yield* response(
             shell
@@ -68,7 +68,7 @@ export const ShellHandler = HttpApiBuilder.group(Api, "server.shell", (handlers)
       )
       .handle(
         "shell.remove",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const shell = yield* Shell.Service
           yield* jobs.cancel(ctx.params.id, "user")
           yield* shell.remove(ctx.params.id).pipe(Effect.catchTag("Shell.NotFoundError", () => Effect.void))
