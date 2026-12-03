@@ -73,7 +73,11 @@ An agent without a `color` gets a stable color from its id.
 
 ## No Default Shell and Execute Timeout
 
-The `shell` tool and the `execute` call (`full_codemode`) have no default timeout. A call waits until the command or script finishes. A `timeout` set on the call still applies: a foreground call that passes it moves to the background, and a background shell command stops. For `shell`, `timeout: 0` also means no timeout. Upstream's defaults (2 minutes for `shell`, 10 minutes for `shell` in Code Mode, 2 minutes for `execute`) are removed in `tool/plugin/shell.ts` and `codemode/job.ts`.
+A direct `shell` call and the `execute` call (`full_codemode`) have no default timeout. A call waits until the command or script finishes. A `timeout` set on the call still applies: a foreground call that passes it moves to the background, and a background shell command stops. For `shell`, `timeout: 0` also means no timeout.
+
+A `shell` command inside `execute` matches upstream: it takes no `timeout` and runs until it exits. Only the `execute` call's own `timeout` moves the script, with its commands, to the background.
+
+Upstream's defaults (2 minutes for a direct `shell`, 2 minutes for `execute`) are removed in `tool/plugin/shell.ts` and `codemode/job.ts`.
 
 ## Direct Shell with `full_codemode`
 

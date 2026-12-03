@@ -48,8 +48,12 @@ const description = (shell?: string, codeMode = false) =>
     "Prefer dedicated tools over shell commands when possible.",
     "When output is large, the full result is saved to a file and a truncated preview is returned.",
     "Rely on automatic truncation unless filtering the output is more useful.",
-    "Commands have no timeout unless one is set; a foreground command still running after its timeout moves to the background.",
-    // Code Mode has no background parameter.
+    ...(codeMode
+      ? ["Commands run until they exit."]
+      : [
+          "Commands have no timeout unless one is set; a foreground command still running after its timeout moves to the background.",
+        ]),
+    // Code Mode has no timeout or background parameter.
     ...(codeMode ? [] : ["Background commands return immediately, and you will be notified when they complete."]),
     "The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
   ].join(" ")
@@ -72,7 +76,7 @@ export const Input = Schema.Struct({
   }),
 })
 
-const CodeModeInput = Schema.Struct(Struct.omit(Input.fields, ["background"]))
+const CodeModeInput = Schema.Struct(Struct.omit(Input.fields, ["timeout", "background"]))
 
 const StructuredOutput = Schema.Struct({
   shellID: Schema.optionalKey(Schema.String).annotate({
@@ -474,14 +478,15 @@ export const Plugin = {
 
     // Spawns the command: everything decided once for the call is in the data it returns.
     const start = (input: typeof Input.Type | typeof CodeModeInput.Type, context: Tool.Context) => {
-      // Code Mode input has no background parameter.
+      // Code Mode input has no timeout or background parameter.
       const background = "background" in input && input.background === true
-      // Fork: no timeout unless the call sets one; 0 also means none.
-      const timeout = input.timeout ?? 0
+      // Fork: a direct call has no timeout unless it sets one, and 0 also means none. A Code Mode command has no
+      // timeout at all: only the script's own timeout moves it, with the command, to the background.
+      const timeout = "timeout" in input ? (input.timeout ?? 0) : 0
       const finalTimeout = { value: timeout }
       // An automation's code has nobody to hear how a backgrounded command ends. There a timeout stops the command
       // and fails the call, and the command gets no job the session could move to the background or be told about.
-      const timeoutBackgrounds = !background && context.automation === undefined
+      const timeoutBackgrounds = !background && context.codemode !== true && context.automation === undefined
       // The data, as soon as the command exists: an interrupt delivered as start returns would otherwise leave the
       // command running with nothing to wait on or cancel it.
       let data: Data | undefined
