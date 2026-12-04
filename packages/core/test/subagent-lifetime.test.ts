@@ -39,7 +39,11 @@ const it = testEffect(
           resolve: () =>
             Effect.succeed(
               SessionRunnerModel.resolved(
-                LanguageModel.make({ id: "review", provider: "test", route: OpenAIChat.route }),
+                LanguageModel.make({
+                  id: "review",
+                  provider: "test",
+                  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+                }),
                 {
                   capabilities: { tools: true, input: ["text"], output: ["text"] },
                   cost: [],
@@ -122,7 +126,7 @@ describe("subagent observer lifetime", () => {
             )
             yield* locations.invalidate(parent.location)
           }
-          if (outcome === "cancelled") yield* jobs.cancel(child.id, "user")
+          if (outcome === "cancelled") yield* jobs.cancel(child.id, { source: "user" })
           yield* gate.release
           yield* jobs.wait({ id: child.id })
           yield* llm.wait(2).pipe(Effect.timeout("2 seconds"))

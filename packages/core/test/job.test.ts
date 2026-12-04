@@ -152,7 +152,7 @@ describe("Job", () => {
         Effect.forkChild({ startImmediately: true }),
       )
 
-      yield* jobs.cancel(job.id, "user")
+      yield* jobs.cancel(job.id, { source: "user" })
       yield* Fiber.join(replacement)
       expect(yield* jobs.get(job.id)).toMatchObject({ type: "replacement", status: "running" })
       expect(yield* Deferred.isDone(finalized)).toBe(false)
@@ -330,7 +330,7 @@ describe("Job", () => {
       expect(marker).toMatchObject({ id: job.id, recovery, status: "running" })
       if (!marker) return yield* Effect.die("background marker missing")
 
-      yield* jobs.cancel(job.id, "user")
+      yield* jobs.cancel(job.id, { source: "user" })
       expect((yield* jobs.pendingBackground).find((item) => item.id === job.id)).toMatchObject({
         notificationID: marker.notificationID,
         status: "cancelled",
@@ -509,9 +509,32 @@ describe("Job", () => {
         })
       yield* start("shell_cancel_one")
       yield* start("shell_cancel_session")
-      yield* jobs.cancel("shell_cancel_one", "user")
-      yield* jobs.cancelSession(SessionSchema.ID.make("ses_cancel_hook"), "session")
+      yield* jobs.cancel("shell_cancel_one", { source: "user" })
+      yield* jobs.cancelSession(SessionSchema.ID.make("ses_cancel_hook"), { source: "session" })
       expect(cancelled).toEqual(["shell_cancel_one", "shell_cancel_session"])
+      // A quiet cancel runs the hook too, and its work still sees a caller cancel as it stops (a subagent interrupts its
+      // child on that). The job is marked so no notice follows, and it leaves no outbox row or entry.
+      const seen: boolean[] = []
+      const quiet = yield* jobs.start({
+        id: "shell_cancel_quiet",
+        type: "shell",
+        recovery: {
+          kind: "shell",
+          sessionID: SessionSchema.ID.make("ses_cancel_hook"),
+          shellID: "shell_cancel_quiet",
+          command: "x",
+        },
+        run: Effect.never.pipe(
+          Effect.onInterrupt(() => jobs.isCancelled("shell_cancel_quiet").pipe(Effect.map((c) => void seen.push(c)))),
+        ),
+        cancel: Effect.sync(() => void cancelled.push("shell_cancel_quiet")),
+      })
+      yield* jobs.background(quiet.id)
+      expect(yield* jobs.cancel(quiet.id, { quiet: true })).toMatchObject({ status: "cancelled", quiet: true })
+      expect(cancelled).toContain("shell_cancel_quiet")
+      expect(seen).toEqual([true])
+      expect(yield* jobs.get(quiet.id)).toBeUndefined()
+      expect((yield* jobs.pendingBackground).map((job) => job.id)).not.toContain(quiet.id)
     }),
   )
 
@@ -539,7 +562,7 @@ describe("Job", () => {
       yield* jobs.background(other.id)
       yield* jobs.wait({ id: other.id })
 
-      const cancelled = yield* jobs.cancelSession(sessionID, "session")
+      const cancelled = yield* jobs.cancelSession(sessionID, { source: "session" })
       expect(cancelled).toMatchObject([{ id: owned.id, status: "cancelled" }])
       yield* Deferred.await(interrupted).pipe(Effect.timeout("1 second"))
 
@@ -704,7 +727,7 @@ describe("Job", () => {
       const generation = (yield* jobs.currentGeneration(job.id))?.generation
       if (generation === undefined) return yield* Effect.die("generation missing")
 
-      yield* jobs.cancel(job.id, "user")
+      yield* jobs.cancel(job.id, { source: "user" })
       expect(yield* jobs.get(job.id)).toMatchObject({ status: "cancelled" })
       // The cancel consumed the live entry; its matching generation still belongs to this busy period.
       expect(yield* jobs.prepareSubagentReport(job.id, generation - 1)).toEqual({ mode: "none" })
@@ -800,7 +823,7 @@ describe("Job", () => {
         run: Effect.never.pipe(Effect.ensuring(Deferred.succeed(cancelled, undefined))),
       })
       expect(yield* jobs.isCancelled(explicit.id)).toBe(false)
-      yield* jobs.cancel(explicit.id, "user")
+      yield* jobs.cancel(explicit.id, { source: "user" })
       expect(yield* jobs.isCancelled(explicit.id)).toBe(true)
       yield* Deferred.await(cancelled).pipe(Effect.timeout("1 second"))
 
@@ -830,7 +853,7 @@ describe("Job", () => {
         background: true,
         run: Effect.never,
       })
-      yield* jobs.cancel(recovery.childSessionID, "user")
+      yield* jobs.cancel(recovery.childSessionID, { source: "user" })
 
       // The started hook never ran, so no generation was bound; the cancel still owns this period.
       expect(yield* jobs.prepareSubagentReport(recovery.childSessionID)).toMatchObject({ mode: "background" })

@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "d4563d5c-f1c6-4fb7-aaa6-013a4557748e",
-  "prevIds": ["f89d082c-c40f-44b2-9108-ce904c99de4f", "5a81eade-f8b4-4702-8730-c0b0dc7196c7"],
+  "id": "f1cdba8b-836c-4eed-b8fe-50e048d3b0cb",
+  "prevIds": ["d4563d5c-f1c6-4fb7-aaa6-013a4557748e", "8053157b-ef92-4aaa-9efa-45e12a91125f"],
   "ddl": [
     {
       "name": "account_state",
@@ -2969,12 +2969,16 @@
         {
           "value": "parent_id",
           "isExpression": false
+        },
+        {
+          "value": "time_updated",
+          "isExpression": false
         }
       ],
       "isUnique": false,
       "where": null,
       "origin": "manual",
-      "name": "session_v2_parent_idx",
+      "name": "session_v2_parent_time_updated_idx",
       "entityType": "indexes",
       "table": "session_v2"
     },

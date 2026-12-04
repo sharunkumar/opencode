@@ -169,7 +169,11 @@ const completionIt = testEffect(
           resolve: () =>
             Effect.succeed(
               SessionRunnerModel.resolved(
-                LanguageModel.make({ id: "child", provider: "test", route: OpenAIChat.route }),
+                LanguageModel.make({
+                  id: "child",
+                  provider: "test",
+                  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+                }),
                 {
                   capabilities: { tools: true, input: ["text"], output: ["text"] },
                   cost: [],
@@ -582,7 +586,7 @@ describe("SubagentTool", () => {
             "continue while running",
           )
           expect((yield* jobs.get(child.id))?.status).toBe("running")
-          yield* jobs.cancel(child.id, "user")
+          yield* jobs.cancel(child.id, { source: "user" })
         }),
       ),
     ),
@@ -1029,7 +1033,7 @@ describe("SubagentJob cancellation", () => {
 
       yield* subagents.start(recovery("ses_job_cancel_parent", cancelChild))
       yield* Deferred.await(cancelStarted)
-      yield* jobs.cancel(cancelChild, "user")
+      yield* jobs.cancel(cancelChild, { source: "user" })
       expect(interrupted.has(cancelChild)).toBe(true)
       expect(interrupts).toEqual([cancelChild])
       expect(claimed.has(cancelChild)).toBe(false)

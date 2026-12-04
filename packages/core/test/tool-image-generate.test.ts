@@ -406,7 +406,7 @@ describe("generate_image", () => {
       const jobs = yield* Job.Service
       const id = String(result.metadata?.jobID)
       expect((yield* jobs.get(id))?.status).toBe("running")
-      yield* jobs.cancel(id, "user")
+      yield* jobs.cancel(id, { source: "user" })
       expect(yield* notice(result)).toBe(
         `<background-result kind="image" id="${id}" state="cancelled">\nImage request for ${path.join(directory, "out")} was cancelled.\n</background-result>`,
       )

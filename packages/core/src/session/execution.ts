@@ -108,6 +108,17 @@ export const layer = Layer.effect(
     })
     // Why a Session's execution is being interrupted, read from the coordinator once it exists.
     let interruption: (sessionID: SessionSchema.ID) => InterruptReason | undefined = () => undefined
+    // Stops a running execution as a user's stop, retiring its doorbells without resuming steering.
+    const stop = (sessionID: SessionSchema.ID, reason: InterruptReason) =>
+      db
+        .transaction(() =>
+          Effect.gen(function* () {
+            if (!(yield* coordinator.isActive(sessionID)) || coordinator.interruption(sessionID)) return false
+            yield* SessionInbox.retireWakes(db, sessionID)
+            return yield* coordinator.interrupt(sessionID, reason)
+          }),
+        )
+        .pipe(Effect.orDie)
     const drain = Effect.fnUntraced(function* (
       sessionID: SessionSchema.ID,
       at: SessionRunner.Position,
@@ -121,6 +132,7 @@ export const layer = Layer.effect(
           at,
           promotable,
           interruption: () => interruption(sessionID),
+          stopReason: (reason) => stop(sessionID, reason),
         }),
       ).pipe(
         Effect.provideServiceEffect(CodeModeJob.Current, background),
@@ -169,7 +181,7 @@ export const layer = Layer.effect(
             }
             // Claim the Job generation before cancelling it so the settlement commit owns its outbox row.
             const settlement = yield* subagentReport.prepare(sessionID, outcome)
-            if (outcome.type === "interrupted") yield* jobs.cancel(sessionID, "session")
+            if (outcome.type === "interrupted") yield* jobs.cancel(sessionID, { source: "session" })
             yield* publishTerminal(bus, sessionID, outcome, settlement.commit)
             // Post-commit delivery is best effort: a retained outbox marker is recovered on the
             // next restart, and a delivery defect must not fail the settled hook.
@@ -189,15 +201,7 @@ export const layer = Layer.effect(
         Effect.gen(function* () {
           // The user stops pending doorbells along with the current execution. Serialize
           // their retirement with report acknowledgement; later notices get fresh wakes.
-          const interrupted = yield* db
-            .transaction(() =>
-              Effect.gen(function* () {
-                if (!(yield* coordinator.isActive(sessionID)) || coordinator.interruption(sessionID)) return false
-                yield* SessionInbox.retireWakes(db, sessionID)
-                return yield* coordinator.interrupt(sessionID, "user")
-              }),
-            )
-            .pipe(Effect.orDie)
+          const interrupted = yield* stop(sessionID, "user")
           if (!options?.resume) return interrupted
           // Resume steering input and between-turn control work from the interrupted
           // intent. Queued next-turn prompts stay parked: a steer-scoped drain never

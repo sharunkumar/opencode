@@ -163,7 +163,7 @@ The plugins `custom.pull-requests` and `custom.sidebar.pull-requests` (TUI) fill
 
 ## Cancel Tool
 
-The `cancel` tool stops a background `shell` or `subagent` that the agent started. The agent passes the shell ID or the `sessionID` from the result of the `background: true` call. The result names this id. The tool refuses jobs that belong to another session.
+The `cancel` tool stops background work that the agent started. It takes `ids`: shell IDs and subagent session IDs from the `<background-result>` tags or the calls that started them. It also stops a subagent's whole tree, as `agent.start()`'s `close()` does. Another session's work reads as missing, and a cancelled job sends no `<background-result>`; the call's own result is the last word. Upstream now ships this tool gated on `full_codemode`.
 
 The plugin `custom.tool.cancel-hints` tells the model to use `cancel`. It adds this to the shell tool description and to the background results.
 

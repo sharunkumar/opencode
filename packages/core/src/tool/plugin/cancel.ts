@@ -1,69 +1,108 @@
 export * as CancelTool from "./cancel.js"
 
-import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
+import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
+import type { JobList } from "../../job/list.js"
 import { Session } from "../../session.js"
-import { SessionSchema } from "../../session/schema.js"
+import { SessionStopTree } from "../../session/stop-tree.js"
+import { SessionBackground } from "../../session/background.js"
+import { CodeModeAgents } from "../../codemode/agents.js"
+import { Automation } from "@opencode/schema/automation"
 
 export const name = "cancel"
 
 export const Input = Schema.Struct({
-  id: Schema.String.check(Schema.isMinLength(1)).annotate({
-    description:
-      "shell ID or subagent sessionID returned when a shell or subagent was started with background set to true.",
-  }),
+  ids: Schema.Array(Schema.String)
+    .check(Schema.isMinLength(1))
+    .annotate({ description: "Ids of the background work to cancel." }),
 })
 
-const Output = Schema.Struct({
-  id: Schema.String,
-  status: Schema.Literals(["completed", "error", "cancelled"]),
-})
+const description = [
+  "Cancel background work by the id from its <background-result> tag or the call that started it.",
+  "A cancelled job sends no <background-result>; this call's result is the last word on it.",
+].join(" ")
 
-export const description = [
-  "Cancel a background shell or subagent that you started.",
-  "Pass the shell ID or subagent sessionID from the background result.",
-  "Already finished jobs are left as they are.",
-].join("\n")
-
-const failure = (message: string, error?: unknown) => new ToolFailure({ message, error })
+const lines = {
+  cancelled: (id: string) => `Cancelled ${id}.`,
+  finished: (id: string) => `${id} had already finished.`,
+  missing: (id: string) => `No running background work with id ${id}.`,
+}
 
 export const Plugin = {
   id: "opencode.tool.cancel",
   effect: Effect.fn("CancelTool.Plugin")(function* (ctx: Context) {
     const jobs = yield* Job.Service
     const sessions = yield* Session.Service
+    const flags = yield* Flag.Service
+    const { stopTree } = SessionStopTree.make(sessions, jobs)
+
+    // Only the caller's own running work; another session's jobs read as missing.
+    const cancelJob = Effect.fnUntraced(function* (job: JobList.Item) {
+      const info = yield* jobs.cancel(job.id, { quiet: true, source: "agent" })
+      // It finished, started reporting or was cancelled by someone else first, so its <background-result> still follows.
+      return info?.quiet ? ("cancelled" as const) : ("finished" as const)
+    })
+
+    // A subagent is a child session of the caller. Its job entry goes once it reports while its own work still runs, so
+    // it's found by session too. Stopping it stops its jobs and subagents, waits until they're idle, and keeps every
+    // report in the tree from reaching the caller, as `w.close()` does.
+    const stopSubagent = Effect.fnUntraced(function* (callerID: Session.ID, id: string) {
+      const sessionID = Schema.decodeUnknownOption(Session.ID)(id)
+      if (Option.isNone(sessionID)) return "missing" as const
+      const found = yield* sessions.get(sessionID.value).pipe(Effect.option)
+      if (Option.isNone(found) || found.value.parentID !== callerID) return "missing" as const
+      const child = found.value
+      // An agent() worker belongs to its script, and an automation run to its automation.
+      if (Automation.isRunSession(child.id) || CodeModeAgents.sessionMarker(child.id, child.metadata) !== undefined)
+        return "missing" as const
+      const active = yield* sessions.active
+      const lookup = {
+        get: (id: Session.ID) => sessions.get(id).pipe(Effect.option, Effect.map(Option.getOrUndefined)),
+      }
+      const busy =
+        active.has(child.id) || (yield* SessionBackground.outstanding(jobs, lookup, child.id, active)).length > 0
+      // A report already admitted waits in the caller's inbox while this call runs, and is delivered after it.
+      const reported = sessions.inbox(callerID).pipe(
+        Effect.orElseSucceed(() => []),
+        Effect.map((inbox) =>
+          inbox.some((item) => item.type === "synthetic" && item.payload.metadata?.childID === child.id),
+        ),
+      )
+      // Idle: either its report is still on the way, or nothing is coming, as when it was already cancelled.
+      if (!busy) return (yield* reported) ? ("finished" as const) : ("missing" as const)
+      // Stopping marks the tree first, so a report not yet admitted is dropped.
+      yield* stopTree(child.id)
+      return (yield* reported) ? ("finished" as const) : ("cancelled" as const)
+    })
+
     yield* ctx.tool
-      .transform((editor) =>
+      .transform((editor) => {
+        if (!flags.current().full_codemode.enabled) return
         editor.add({
           name,
-          options: { codemode: false },
           description,
           input: Input,
-          output: Output,
+          output: Schema.String,
+          options: { codemode: false },
           execute: (input, context) =>
             Effect.gen(function* () {
-              const info = yield* jobs.get(input.id)
-              if (!info || (info.type !== "shell" && info.type !== "subagent"))
-                return yield* failure(`No background shell or subagent with id ${input.id}`)
-              const owner = info.metadata?.sessionID
-              if (typeof owner === "string" && owner !== context.sessionID)
-                return yield* failure(`Background job ${input.id} belongs to another session`)
-              if (info.status !== "running")
-                return {
-                  output: { id: info.id, status: info.status },
-                  content: `Background job ${info.id} is already ${info.status}.`,
-                }
-              if (info.type === "subagent") yield* sessions.interrupt(SessionSchema.ID.make(info.id))
-              yield* jobs.cancel(info.id, "agent")
-              return {
-                output: { id: info.id, status: "cancelled" as const },
-                content: `Cancelled background job ${info.id}.`,
-              }
-            }).pipe(Effect.mapError((error) => failure(`Unable to cancel background job ${input.id}`, error))),
-        }),
-      )
+              // Read per id: an earlier id's stop can take a while, and work finishes meanwhile.
+              const outcome = Effect.fnUntraced(function* (id: string) {
+                const job = (yield* jobs.backgroundJobs).find(
+                  (job) => job.id === id && job.sessionID === context.sessionID && job.status === "running",
+                )
+                if (job && job.kind !== "subagent") return yield* cancelJob(job)
+                return yield* stopSubagent(context.sessionID, id)
+              })
+              const output = yield* Effect.forEach([...new Set(input.ids)], (id) =>
+                outcome(id).pipe(Effect.map((result) => lines[result](id))),
+              )
+              return { output: output.join("\n") }
+            }),
+        })
+      })
       .pipe(Effect.orDie)
   }),
 }

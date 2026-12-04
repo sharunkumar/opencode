@@ -23,9 +23,9 @@ export const Plugin = {
     // interrupt, so none finishes in between, and after it, for any the last step started.
     const stop = (sessionID: Session.ID): Effect.Effect<void> =>
       Effect.gen(function* () {
-        yield* jobs.cancelSession(sessionID, "agent")
+        yield* jobs.cancelSession(sessionID, { source: "agent" })
         yield* sessions.interrupt(sessionID)
-        yield* jobs.cancelSession(sessionID, "agent")
+        yield* jobs.cancelSession(sessionID, { source: "agent" })
         const children = yield* sessions.list({ parentID: sessionID, limit: 1000 }).pipe(Effect.orDie)
         yield* Effect.forEach(children.data, (child) => stop(child.id), { discard: true })
       })

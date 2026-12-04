@@ -64,7 +64,8 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
       Effect.gen(function* () {
         const name = prepared.get(attachment.id)
         if (name !== undefined) return { id: attachment.id, name, mention: attachment.mention }
-        const primary = yield* skillService.get(attachment.id)
+        // Resolves an MCP skill named by its `<server>:<SKILL.md URI>` too, failing with why it couldn't load.
+        const primary = yield* skillService.resolve(attachment.id)
         const skill = primary ?? (yield* roots.skill(request.session.id, attachment.id))
         if (!skill) return yield* new SkillNotFoundError({ skill: attachment.id })
         prepared.set(skill.id, skill.name)

@@ -23,7 +23,7 @@ export const makeJob = Effect.gen(function* () {
       }
     }),
     cancel: Effect.fn("JobHandler.cancel")(function* (id: string) {
-      yield* jobs.cancel(id, "user")
+      yield* jobs.cancel(id, { source: "user" })
     }),
   }
 })
