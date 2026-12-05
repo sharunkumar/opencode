@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { App } from "@opencode/core/app"
-import { CodeModeHandoff } from "@opencode/core/codemode/handoff"
+import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Job } from "@opencode/core/job"
@@ -8,7 +8,7 @@ import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { CallID, durable as durableExecute, durablePhases, idempotent, type Info } from "@opencode/schema/tool"
-import { Effect, Exit, Fiber, Option, Schema } from "effect"
+import { Duration, Effect, Exit, Fiber, Option, Schema } from "effect"
 import { permissionService } from "../lib/permission"
 import { noToolCalls } from "../lib/tool"
 
@@ -50,7 +50,12 @@ type Runner = {
 }
 
 // A fresh inventory each time, so each execute tool runs its own runtime, as in a fresh process.
-const executeTool = (tool: Info | ReadonlyArray<Info>, runner: Runner, full = false) => {
+const executeTool = (
+  tool: Info | ReadonlyArray<Info>,
+  runner: Runner,
+  full = false,
+  handoff?: ServerHandoff.Interface,
+) => {
   const tools = Array.isArray(tool) ? tool : [tool]
   const created = CodeModeTool.create(
     { tools: new Map(tools.map((item) => [item.name, item])) },
@@ -61,6 +66,7 @@ const executeTool = (tool: Info | ReadonlyArray<Info>, runner: Runner, full = fa
     undefined,
     undefined,
     runner.durable,
+    handoff,
   )
   const phases = durablePhases(created.execute)
   if (phases === undefined) throw new Error("execute is not durable")
@@ -353,23 +359,7 @@ describe("execute as a durable tool", () => {
     expect(shell.cancelled).toEqual([])
   })
 
-  test("cancel removes a suspended run's snapshot, and a wait then finds it lost", async () => {
-    const store = CodeModeSnapshots.memory()
-    const shell = shellWork()
-    const tool = registration("sh", durableTool)
-    const { phases } = executeTool(tool, { durable: shell.durable })
-    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 3 })" }, context), store))
-    await shell.waited()
-    await run(CodeModeTool.suspend(data.runID), store)
-    await run(phases.cancel(data, context), store)
-    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
-    const exit = await runExit(phases.wait(data, context), store)
-    expect(Exit.isFailure(exit) && String(Exit.findErrorOption(exit).pipe(Option.getOrUndefined)?.message)).toContain(
-      "was lost",
-    )
-  })
-
-  test("a cancelled suspended run cancels the work its in-flight durable calls started", async () => {
+  test("a cancelled suspended run loses its snapshot and wait, and cancels the work its calls started", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()
     const tool = registration("sh", durableTool)
@@ -381,22 +371,28 @@ describe("execute as a durable tool", () => {
     await run(phases.cancel(data, context), store)
     expect(shell.cancelled).toEqual([{ id: 11 }])
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+    const exit = await runExit(phases.wait(data, context), store)
+    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
   })
 
-  test("a wait that finds a snapshot it can't use cancels the work its calls started", async () => {
+  test("a snapshot from another build is lost, discarded, and cancels the work its calls started", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()
     const tool = registration("sh", durableTool)
     const { phases } = executeTool(tool, { durable: shell.durable })
+    const missing = await runExit(phases.wait({ runID: "cmr_missing" }, context), store)
+    expect(Exit.isFailure(missing)).toBe(true)
+
     const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 12 })" }, context), store))
     await shell.waited()
     await run(CodeModeTool.suspend(data.runID), store, "1.0.0")
     const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store, "2.0.0")
     expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
     expect(shell.cancelled).toEqual([{ id: 12 }])
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
   })
 
-  test("a wait from another session leaves the snapshot and its work alone", async () => {
+  test("another session's snapshot is left for its own caller", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()
     const tool = registration("sh", durableTool)
@@ -404,11 +400,11 @@ describe("execute as a durable tool", () => {
     const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 14 })" }, context), store))
     await shell.waited()
     await run(CodeModeTool.suspend(data.runID), store)
-    const other = { ...context, sessionID: Session.ID.make("ses_other_session") }
-    const exit = await runExit(phases.wait(data, other), store)
+    const exit = await runExit(phases.wait(data, { ...context, sessionID: Session.ID.make("ses_other") }), store)
     expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
-    expect(shell.cancelled).toEqual([])
+    // Another session's run is not this caller's to stop, so its snapshot and the work behind it stay.
     expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
+    expect(shell.cancelled).toEqual([])
   })
 
   test("a cancel from another session leaves the snapshot and its work alone", async () => {
@@ -438,25 +434,6 @@ describe("execute as a durable tool", () => {
     const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store)
     expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
     expect(shell.cancelled).toEqual([{ id: 13 }])
-  })
-
-  test("a missing snapshot or one from another build is lost", async () => {
-    const store = CodeModeSnapshots.memory()
-    const shell = shellWork()
-    const tool = registration("sh", durableTool)
-    const { phases } = executeTool(tool, { durable: shell.durable })
-    const missing = await runExit(phases.wait({ runID: "cmr_missing" }, context), store)
-    expect(Exit.isFailure(missing)).toBe(true)
-
-    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 4 })" }, context), store))
-    await shell.waited()
-    await run(CodeModeTool.suspend(data.runID), store, "1.0.0")
-    const other = await runExit(
-      executeTool(tool, { durable: shell.durable }).phases.wait(data, context),
-      store,
-      "2.0.0",
-    )
-    expect(Exit.isFailure(other) && Option.getOrUndefined(Exit.findErrorOption(other))?.message).toContain("was lost")
   })
 
   test("a wait registers the resumed run before removing its snapshot", async () => {
@@ -666,40 +643,6 @@ describe("execute as a durable tool", () => {
     // A real cancel, from the call's saved data rather than the waiter that saw the suspend.
     await run(resumed.phases.cancel({ ...data }, context), store)
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
-  })
-
-  test("a snapshot from another build is discarded when it's found lost", async () => {
-    const store = CodeModeSnapshots.memory()
-    const shell = shellWork()
-    const tool = registration("sh", durableTool)
-    const { phases } = executeTool(tool, { durable: shell.durable })
-    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 8 })" }, context), store))
-    await shell.waited()
-    await run(CodeModeTool.suspend(data.runID), store)
-    const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store, "2.0.0")
-    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
-    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
-  })
-
-  test("another session's snapshot is left for its own caller", async () => {
-    const store = CodeModeSnapshots.memory()
-    const shell = shellWork()
-    const tool = registration("sh", durableTool)
-    const { phases } = executeTool(tool, { durable: shell.durable })
-    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 8 })" }, context), store))
-    await shell.waited()
-    await run(CodeModeTool.suspend(data.runID), store)
-    const exit = await runExit(
-      executeTool(tool, { durable: shell.durable }).phases.wait(
-        { runID: data.runID },
-        { ...context, sessionID: Session.ID.make("ses_other") },
-      ),
-      store,
-    )
-    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
-    // Another session's run is not this caller's to stop, so its snapshot and the work behind it stay.
-    expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
-    expect(shell.cancelled).toEqual([])
   })
 
   test("a suspended run saves only its unsettled durable calls", async () => {
@@ -994,6 +937,117 @@ describe("execute as a durable tool", () => {
       server.stop(true)
     }
   })
+
+  test("an unconsumed response blocks a suspend without sending the request again", async () => {
+    const store = CodeModeSnapshots.memory()
+    const requests: Array<string> = []
+    const server = Bun.serve({
+      port: 0,
+      fetch: (request) => {
+        requests.push(request.method)
+        return new Response("posted")
+      },
+    })
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner)
+    try {
+      const url = `http://127.0.0.1:${server.port}/`
+      const data = startData(
+        await run(
+          phases.start(
+            {
+              code: `const response = await fetch(${JSON.stringify(url)}, { method: "POST", body: "hi" }); await tools.slow({ value: 1 }); return await response.text()`,
+            },
+            context,
+          ),
+          store,
+        ),
+      )
+      await first.called
+      // A held response stays rooted by the script through a collection, unlike one it dropped.
+      Bun.gc(true)
+      const suspended = await runExit(CodeModeTool.suspend(data.runID), store)
+      expect(Exit.isFailure(suspended) && String(Exit.findErrorOption(suspended).pipe(Option.getOrThrow))).toContain(
+        "body is still live",
+      )
+      expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+      // The refused suspend leaves the run and its response alone: no snapshot, no retry of the POST.
+      expect(requests).toEqual(["POST"])
+      await run(phases.cancel(data, context), store)
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("a response whose body was consumed does not block a later suspend", async () => {
+    const store = CodeModeSnapshots.memory()
+    const server = Bun.serve({ port: 0, fetch: () => new Response("posted") })
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner)
+    try {
+      const data = startData(
+        await run(
+          phases.start(
+            {
+              code: `const response = await fetch(${JSON.stringify(server.url.href)}); const text = await response.text(); await tools.slow({ value: 1 }); return { text, status: response.status }`,
+            },
+            context,
+          ),
+          store,
+        ),
+      )
+      await first.called
+      expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+      expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
+      const resumed = await run(
+        executeTool(registration("slow", idempotent(unreached)), first.runner).phases.wait(data, context),
+        store,
+      )
+      expect(resumed.output.output).toBe('{"text":"posted","status":200}')
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("a response the script dropped does not block a suspend", async () => {
+    const store = CodeModeSnapshots.memory()
+    const requests: Array<string> = []
+    const server = Bun.serve({
+      port: 0,
+      fetch: (request) => {
+        requests.push(request.method)
+        return new Response("posted")
+      },
+    })
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner, true)
+    try {
+      const url = `http://127.0.0.1:${server.port}/`
+      const data = startData(
+        await run(
+          phases.start(
+            {
+              code: `await fetch(${JSON.stringify(url)}, { method: "POST", body: "hi" }); await tools.slow({ value: 1 }); return 1`,
+            },
+            context,
+          ),
+          store,
+        ),
+      )
+      await first.called
+      // The script no longer holds the response; a handoff must not let its host body block the save.
+      expect(await run(CodeModeTool.suspendAll, store)).toBe(true)
+      expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
+      const resumed = await run(
+        executeTool(registration("slow", idempotent(unreached)), first.runner, true).phases.wait(data, context),
+        store,
+      )
+      expect(resumed.output.output).toBe("1")
+      expect(requests).toEqual(["POST"])
+    } finally {
+      server.stop(true)
+    }
+  })
 })
 
 describe("suspending every run for a planned handoff", () => {
@@ -1005,7 +1059,7 @@ describe("suspending every run for a planned handoff", () => {
       await run(phases.start({ code: "return (await tools.slow({ value: 1 })).output" }, context), store),
     )
     await first.called
-    expect(await run(CodeModeTool.suspendAll, store)).toEqual([])
+    expect(await run(CodeModeTool.suspendAll, store)).toBe(true)
     expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
   })
 
@@ -1031,7 +1085,7 @@ describe("suspending every run for a planned handoff", () => {
     await called.promise
     const started = Date.now()
     // A call that can't be detached has no second attempt: the run is left to its call's cancel.
-    expect(await run(CodeModeTool.suspendAll, store)).toEqual([data.runID])
+    expect(await run(CodeModeTool.suspendAll, store)).toBe(true)
     expect(Date.now() - started).toBeLessThan(1_000)
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
     await run(phases.cancel(data, context), store)
@@ -1049,7 +1103,7 @@ describe("suspending every run for a planned handoff", () => {
       await run(phases.start({ code: "return (await tools.block({ value: 1 })).output" }, context), store),
     )
     await called.promise
-    expect(await run(CodeModeTool.suspendAll, store)).toEqual([])
+    expect(await run(CodeModeTool.suspendAll, store)).toBe(false)
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
     await run(phases.cancel(data, context), store)
   })
@@ -1083,7 +1137,7 @@ describe("suspending every run for a planned handoff", () => {
     expect(await suspending).toBe(false)
     const exit = await waiting
     expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true)
-    expect(await run(CodeModeTool.suspendAll, store)).toEqual([])
+    expect(await run(CodeModeTool.suspendAll, store)).toBe(false)
     expect(Option.isNone(await run(memory.read(data.runID), memory))).toBe(true)
   })
 
@@ -1102,7 +1156,7 @@ describe("suspending every run for a planned handoff", () => {
       await run(phases.start({ code: "const a = await tools.slow({ value: 1 }); return a.value + 1" }, context), store),
     )
     await first.called
-    expect(await run(CodeModeTool.suspendAll, store)).toEqual([data.runID])
+    expect(await run(CodeModeTool.suspendAll, store)).toBe(true)
     expect(Option.isNone(await run(memory.read(data.runID), memory))).toBe(true)
     await run(phases.cancel(data, context), store)
   })
@@ -1115,10 +1169,9 @@ describe("suspending every run for a planned handoff", () => {
       await run(phases.start({ code: "return (await tools.slow({ value: 1 })).output" }, context), store),
     )
     await first.called
-    await run(CodeModeTool.blockStarts, store)
-    expect(await run(CodeModeTool.suspendAll, store)).toEqual([])
+    expect(await run(CodeModeTool.suspendAll, store)).toBe(true)
     expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
-    await run(CodeModeHandoff.discard, store)
+    await run(ServerHandoff.discard, store)
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
   })
 
@@ -1144,30 +1197,28 @@ describe("suspending every run for a planned handoff", () => {
       )
       await called.promise
       // The endpoint's hook: begin has run, and nothing but this server prepares the scripts. No daemon exists.
-      expect(await run(CodeModeHandoff.prepare, store)).toBe(true)
+      expect(await run(ServerHandoff.prepare, store)).toBe(true)
       expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
     } finally {
       held.resolve(new Response("ok"))
-      await run(CodeModeHandoff.discard, store)
+      await run(ServerHandoff.discard, store)
     }
   })
 
-  test("refuses a new full script while a handoff prepares, and allows it again after a failure", async () => {
+  test("refuses a new full script while a handoff is in flight, and allows it again once it ends", async () => {
     const store = CodeModeSnapshots.memory()
-    const full = executeTool(registration("unused", unreached), {}, true)
+    const signal = await Effect.runPromise(ServerHandoff.make({ ttl: Duration.seconds(10) }))
+    const full = executeTool(registration("unused", unreached), {}, true, signal)
     const plain = executeTool(registration("unused", unreached), {})
-    await run(CodeModeTool.blockStarts, store)
-    try {
-      const refused = await runExit(full.phases.start({ code: "return 1" }, context), store)
-      expect(Exit.isFailure(refused) && Option.getOrUndefined(Exit.findErrorOption(refused))?.message).toContain(
-        "server is restarting",
-      )
-      // Flag off is untouched by the handoff.
-      const data = startData(await run(plain.phases.start({ code: "return 1" }, context), store))
-      await run(plain.phases.cancel(data, context), store)
-    } finally {
-      await run(CodeModeTool.unblockStarts, store)
-    }
+    signal.begin()
+    const refused = await runExit(full.phases.start({ code: "return 1" }, context), store)
+    expect(Exit.isFailure(refused) && Option.getOrUndefined(Exit.findErrorOption(refused))?.message).toContain(
+      "server is restarting",
+    )
+    // Flag off is untouched by the handoff.
+    const plainData = startData(await run(plain.phases.start({ code: "return 1" }, context), store))
+    await run(plain.phases.cancel(plainData, context), store)
+    signal.clear()
     const data = startData(await run(full.phases.start({ code: "return 1" }, context), store))
     await run(full.phases.cancel(data, context), store)
   })
