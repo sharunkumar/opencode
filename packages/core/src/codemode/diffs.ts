@@ -121,14 +121,18 @@ const decodeWrite = Schema.decodeUnknownOption(Schema.Struct({ path: Schema.Stri
  * an overwrite's counts aren't known without reading the file.
  */
 export const changes = (tool: string, input: unknown, result: Result): ReadonlyArray<File> => {
-  if (tool === "edit" || tool === "patch")
-    return Option.match(decodeFiles(result.metadata), {
-      onNone: () => [],
-      onSome: ({ files }) =>
-        files.flatMap((value) =>
-          Option.toArray(decodeFile(value)).map(({ status = "modified", ...file }) => ({ ...file, status })),
-        ),
-    })
+  if (tool === "edit" || tool === "patch" || tool === "write") {
+    const decoded = Option.getOrUndefined(decodeFiles(result.metadata))
+    if (decoded !== undefined && decoded.files.length > 0) {
+      const files = decoded.files.flatMap((value) =>
+        Option.toArray(decodeFile(value)).map(({ status = "modified", ...file }) => ({ ...file, status })),
+      )
+      // A write overwrote a file with what it already held: nothing changed, so it is not a change.
+      if (tool === "write")
+        return files.filter((file) => file.status !== "modified" || file.additions !== 0 || file.deletions !== 0)
+      return files
+    }
+  }
   if (tool !== "write") return []
   const args = Option.getOrUndefined(decodeWrite(input))
   const match =

@@ -123,10 +123,14 @@ describe("WriteTool", () => {
             { name: "execute" },
           ])
           const settled = yield* executeTool(registry, call({ path: "src/new.txt", content: "created" }))
-          expect(settled).toEqual({
+          expect(settled).toMatchObject({
             status: "completed",
             output: "Created file successfully: src/new.txt",
             content: [{ type: "text", text: "Created file successfully: src/new.txt" }],
+          })
+          // The result carries the diff its permission request built, so the transcript can show it.
+          expect(settled.metadata).toMatchObject({
+            files: [{ file: "src/new.txt", status: "added", additions: 1, deletions: 0 }],
           })
           expect(yield* Effect.promise(() => fs.readFile(path.join(tmp.path, "src", "new.txt"), "utf8"))).toBe(
             "created",
@@ -184,10 +188,13 @@ describe("WriteTool", () => {
         ),
         Effect.andThen((settled) =>
           Effect.gen(function* () {
-            expect(settled).toEqual({
+            expect(settled).toMatchObject({
               status: "completed",
               output: "Wrote file successfully: existing.txt",
               content: [{ type: "text", text: "Wrote file successfully: existing.txt" }],
+            })
+            expect(settled.metadata).toMatchObject({
+              files: [{ file: "existing.txt", status: "modified", additions: 1, deletions: 1 }],
             })
             expect(fixture.assertions[0]?.metadata).toMatchObject({
               files: [

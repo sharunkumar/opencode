@@ -20,6 +20,8 @@ export interface WriteInput {
 export interface Written extends FileMutation.TextWriteResult {
   /** The file text after a formatter ran on it. */
   readonly formatted?: string
+  /** The change the write made, for the permission request and the transcript. */
+  readonly preview?: FileDiff.Info
 }
 
 export interface Interface {
@@ -92,12 +94,15 @@ const layer = Layer.effect(
       const resolved = yield* target(input.path, context)
       return yield* Effect.gen(function* () {
         const current = yield* FileMutation.readOptionalText(resolved.environment.files, resolved.absolute)
-        yield* authorize(
-          resolved,
-          context,
-          fileDiff(resolved.resource, current?.text ?? "", Bom.split(input.content).text, current ? "modified" : "added"),
+        const preview = fileDiff(
+          resolved.resource,
+          current?.text ?? "",
+          Bom.split(input.content).text,
+          current ? "modified" : "added",
         )
-        return yield* commit(resolved, input.content)
+        yield* authorize(resolved, context, preview)
+        const written = yield* commit(resolved, input.content)
+        return { ...written, preview }
       }).pipe(fileMutation.withLock([resolved]))
     })
 
