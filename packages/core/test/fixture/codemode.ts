@@ -10,6 +10,7 @@ import { Formatter } from "@opencode/core/formatter"
 import { Location } from "@opencode/core/location"
 import { Machines } from "@opencode/core/machine/machines"
 import { Permission } from "@opencode/core/permission"
+import { SessionStore } from "@opencode/core/session/store"
 import { AbsolutePath } from "@opencode/core/schema"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Effect, Layer } from "effect"
@@ -42,7 +43,14 @@ export const codeModeServices = (
     CodeModeTool.services.pipe(
       Effect.provide(
         AppNodeBuilder.build(
-          LayerNode.group([Environment.node, FileAccess.node, FileMutation.node, FileWrite.node, Location.node]),
+          LayerNode.group([
+            Environment.node,
+            FileAccess.node,
+            FileMutation.node,
+            FileWrite.node,
+            Location.node,
+            SessionStore.node,
+          ]),
           [
             Environment.node.replace(
               options?.environment ?? (files ? transformEnvironmentFiles(files) : hostEnvironmentLayer),
@@ -79,6 +87,9 @@ export const codeModeServices = (
               }),
             ),
             Permission.node.replace(permissionLayer(permission)),
+            // FileAccess reads session roots to skip external-directory approval. These runs have no session, and the
+            // real store's database layer is asynchronous, which `Effect.runSync` below cannot build.
+            SessionStore.node.replace(Layer.mock(SessionStore.Service, { get: () => Effect.succeed(undefined) })),
           ],
         ),
       ),
