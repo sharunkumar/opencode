@@ -1,12 +1,12 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@opencode/tui",
-  "version": "2.4.4",
+  "version": "2.4.5",
   "private": true,
   "type": "module",
   "license": "MIT",
   "scripts": {
-    "test": "bun test --timeout 30000 --only-failures",
+    "test": "bun test --timeout 30000 --only-failures --parallel=2 --no-isolate",
     "test:fork": "bun test --timeout 30000 --only-failures test/ui/directory-link.test.ts test/ui/directory-markdown.test.tsx test/util/session.test.ts test/cli/tui/data.test.tsx test/cli/tui/dialog-open.test.tsx test/cli/tui/prompt-move.test.tsx test/config.test.tsx test/context/session-tabs.test.tsx test/app-lifecycle.test.tsx test/component/session-tabs-rail.test.tsx test/component/line-comment.test.tsx",
     "typecheck": "bun check --no-script -b",
     "typecheck:tsc": "tsc -b"
@@ -77,6 +77,7 @@
     "@tsconfig/bun": "catalog:",
     "@types/bun": "catalog:",
     "@types/color-hash": "2.0.0",
-    "@typescript/native": "catalog:"
+    "@typescript/native": "catalog:",
+    "fast-check": "catalog:"
   }
 }

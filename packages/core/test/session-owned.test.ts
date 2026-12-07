@@ -34,6 +34,7 @@ import { SessionSchema } from "../src/session/schema.js"
 import { Session } from "../src/session/session.js"
 import { SessionTable } from "../src/session/sql.js"
 import { SessionRoots } from "../src/session/roots.js"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { SessionStore } from "../src/session/store.js"
 import { Shell } from "../src/shell.js"
 import { Skill } from "../src/skill.js"
@@ -50,6 +51,7 @@ const it = testEffect(
       SessionProjector.node,
       SessionStore.node,
       SessionInbox.node,
+      CodeModeRepl.node,
       FSUtil.node,
     ]),
     {
@@ -168,6 +170,7 @@ const setup = Effect.fnUntraced(function* (options?: {
       | Instance.Service
       | SessionExecution.Service
       | SessionInbox.Service
+      | CodeModeRepl.Service
       | Scope.Scope
     >(),
     Effect.provideService(Instance.Service, instances),
