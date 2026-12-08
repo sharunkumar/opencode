@@ -92,7 +92,7 @@ describe("Session.revert files", () => {
           })
 
           yield* Effect.promise(() => Bun.write(path.join(directory, "unrelated.txt"), "Keep this later edit.\n"))
-          const reverted = yield* session.revert.stage({ sessionID: created.id, messageID: prompt.id })
+          const reverted = yield* session.revert.stage({ sessionID: created.id, messageID: prompt.id, files: true })
           expect({
             original: yield* Effect.promise(() => Bun.file(original).exists()),
             renamed: yield* Effect.promise(() => Bun.file(renamed).exists()),
@@ -113,6 +113,12 @@ describe("Session.revert files", () => {
             "Keep this later edit.\n",
           )
           expect((yield* session.get(created.id)).revert).toBeUndefined()
+
+          const conversationOnly = yield* session.revert.stage({ sessionID: created.id, messageID: prompt.id })
+          expect(conversationOnly.files).toEqual([])
+          expect(yield* Effect.promise(() => Bun.file(renamed).text())).toBe("Preserve this content.\n")
+          expect(yield* Effect.promise(() => Bun.file(original).exists())).toBe(false)
+          yield* session.revert.clear(created.id)
         }).pipe(Effect.provide(LocationServiceMap.Service.get(created.location)))
       }),
     // Real Location/plugin startup and Git snapshots can exceed five seconds under CI load.

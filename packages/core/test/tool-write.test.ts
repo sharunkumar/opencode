@@ -128,7 +128,6 @@ describe("WriteTool", () => {
             output: "Created file successfully: src/new.txt",
             content: [{ type: "text", text: "Created file successfully: src/new.txt" }],
           })
-          // The result carries the diff its permission request built, so the transcript can show it.
           expect(settled.metadata).toMatchObject({
             files: [{ file: "src/new.txt", status: "added", additions: 1, deletions: 0 }],
           })

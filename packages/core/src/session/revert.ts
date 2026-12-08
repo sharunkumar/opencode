@@ -36,12 +36,14 @@ export const stage = Effect.fn("SessionRevert.stage")(function* (input: {
     const snapshot = yield* Snapshot.Service
     const original = input.session.revert?.snapshot ?? (yield* snapshot.capture())
     const restore = new Map<RelativePath, Snapshot.ID>()
-    if (original) {
-      for (const file of input.session.revert?.files ?? []) restore.set(RelativePath.make(file.file), original)
+    if (input.files === true) {
+      if (original) {
+        for (const file of input.session.revert?.files ?? []) restore.set(RelativePath.make(file.file), original)
+      }
+      for (const [file, tree] of next) restore.set(file, tree)
     }
-    if (input.files !== false) for (const [file, tree] of next) restore.set(file, tree)
     if (restore.size) yield* snapshot.restore({ files: restore })
-    const paths = input.files === false ? [] : Array.from(next.keys())
+    const paths = input.files === true ? Array.from(next.keys()) : []
     const files = original
       ? yield* snapshot.diff({ from: original, to: (yield* snapshot.capture()) ?? original, paths })
       : []

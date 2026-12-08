@@ -188,6 +188,10 @@ The plugin `custom.tool.session-move.disable` hides the `session_move` tool from
 
 The plugin `custom.tool.tabs` adds the `tabs` tool. It lists, opens, closes, and moves the session tabs of the TUI. It edits `<state>/<channel>/tui/tabs.json` under the lock of the TUI. It finds the channel and the scope (global or one directory) from the tab list that has the current session open. Running TUIs on that channel reload the change. The tool cannot select a tab. It has no RPC.
 
+## Revert Leaves Files Alone
+
+`/undo`, a message's Revert, and `/redo` move the conversation only; the files a revert covers are left as they are. Pass `files: true` to `session.revert.stage` to restore them.
+
 ## Instruction Filenames
 
 `InstructionDiscovery.filenames` lists the instruction files that load automatically: `AGENTS.md`, `CLAUDE.local.md`, `AGENTS.local.md`, and `PATCH.md`. The walk at startup and the walk at read time use this list.

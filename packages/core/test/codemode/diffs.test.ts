@@ -37,7 +37,6 @@ describe("CodeModeDiffs", () => {
     expect(
       CodeModeDiffs.changes("write", { path: "n.md", content: "y\n" }, { output: "Wrote file successfully: n.md" }),
     ).toEqual([{ file: "n.md", status: "modified" }])
-    // An overwrite's own result carries the diff its permission request built.
     const overwrite = fileDiff("n.md", "# N\nx\n", "# N\ny\n")
     expect(
       CodeModeDiffs.changes(
@@ -46,7 +45,6 @@ describe("CodeModeDiffs", () => {
         { output: "Wrote file successfully: n.md", metadata: { files: [overwrite] } },
       ),
     ).toEqual([{ file: "n.md", status: "modified", additions: 1, deletions: 1, patch: overwrite.patch }])
-    // A write that kept every byte is not a change.
     expect(
       CodeModeDiffs.changes(
         "write",

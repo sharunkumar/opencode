@@ -127,7 +127,6 @@ export const changes = (tool: string, input: unknown, result: Result): ReadonlyA
       const files = decoded.files.flatMap((value) =>
         Option.toArray(decodeFile(value)).map(({ status = "modified", ...file }) => ({ ...file, status })),
       )
-      // A write overwrote a file with what it already held: nothing changed, so it is not a change.
       if (tool === "write")
         return files.filter((file) => file.status !== "modified" || file.additions !== 0 || file.deletions !== 0)
       return files
