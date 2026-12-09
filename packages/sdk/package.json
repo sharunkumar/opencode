@@ -27,7 +27,7 @@
     "build": "bun run script/build.ts",
     "pack": "bun run script/pack.ts",
     "test": "bun run ../core/script/test.ts --timeout=5000",
-    "test:fork": "bun run ../../script/fork-tests.ts",
+    "test:fork": "bun run ../core/script/test.ts --timeout=5000 test/instances-effect.test.ts",
     "typecheck": "bun check --no-script -b",
     "typecheck:tsc": "tsc -b",
     "verify:package": "bun run script/verify-package.ts"
