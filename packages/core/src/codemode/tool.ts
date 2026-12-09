@@ -60,6 +60,8 @@ const ExecuteCall = Schema.Struct({
   tool: Schema.String,
   status: Schema.Literals(["running", "completed", "error"]),
   input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+  // Set once a shell call starts, so a client can stream that shell's output like a direct call's.
+  shellID: Schema.optionalKey(Schema.String),
 })
 
 type ExecuteCall = typeof ExecuteCall.Type
@@ -720,8 +722,8 @@ export const create = (
         record(() => {}),
         restored?.diffs,
       )
-      // Durable phases run as nested calls of the execute call. The registry's runner sets their ID, progress and
-      // cancel itself, so only the execute call's context is passed on.
+      // Durable phases run as nested calls of the execute call. The registry's runner sets their ID and cancel
+      // itself, and takes the progress it is given, so a start reports only what its row keeps.
       const durableContext = { ...context, codemode: true }
       const collect = (index: number, executed: Result) => {
         const outputFileParts = outputFiles(resultContent(executed))
@@ -758,7 +760,8 @@ export const create = (
                     id,
                     codemode: true,
                     // Progress replaces the execute call's own, so an inner tool's updates would hide the call rows.
-                    progress: () => Effect.void,
+                    // What a row needs is kept: a shell's id, so its output can stream under that row.
+                    progress: shellProgress(record, keys, key),
                     // A stop is the execute call's to handle: a nested call never fails it with its own error.
                     cancel: undefined,
                     before: {
@@ -799,10 +802,15 @@ export const create = (
                         durableCalls.set(key, call)
                         return yield* nestedCall(
                           context.id,
-                          durable.start(name, tool, input, durableContext).pipe(
-                            Effect.tap((data) => Effect.sync(() => durableCalls.set(key, { ...call, data }))),
-                            Effect.tapError(() => Effect.sync(() => durableCalls.delete(key))),
-                          ),
+                          durable
+                            .start(name, tool, input, {
+                              ...durableContext,
+                              progress: shellProgress(record, keys, key),
+                            })
+                            .pipe(
+                              Effect.tap((data) => Effect.sync(() => durableCalls.set(key, { ...call, data }))),
+                              Effect.tapError(() => Effect.sync(() => durableCalls.delete(key))),
+                            ),
                         )
                       }),
                     wait: (name, tool, data, key) =>
@@ -1096,6 +1104,24 @@ function durableHooks(
     ...hooks,
     "tool.after": (call, result) => Effect.andThen(settle(call, result), after?.(call, result) ?? Effect.void),
   }
+}
+
+// A row's shell, reported by the shell tool as soon as its command starts, so the row can stream its output.
+function shellProgress(
+  record: (update: (items: Array<ExecuteCall>) => void) => Effect.Effect<unknown>,
+  keys: Map<string, number>,
+  key: string,
+) {
+  return (update: { readonly shellID?: unknown }) =>
+    Effect.gen(function* () {
+      const shellID = typeof update.shellID === "string" ? update.shellID : undefined
+      const index = keys.get(key)
+      if (shellID === undefined || index === undefined) return
+      yield* record((items) => {
+        const row = items[index]
+        if (row !== undefined) items[index] = { ...row, shellID }
+      })
+    })
 }
 
 // Rows appear in start order; the same call object arrives at both hooks, so a call finds its row again.

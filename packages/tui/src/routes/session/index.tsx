@@ -238,7 +238,9 @@ export function Session(props: {
     )
   })
   const promptedPermissions = createMemo(() =>
-    local.permission.mode === "autoaccept" ? permissions().filter((request) => request.metadata?.required === true) : permissions(),
+    local.permission.mode === "autoaccept"
+      ? permissions().filter((request) => request.metadata?.required === true)
+      : permissions(),
   )
   // The shown request stays until it is answered, so a newer one can't take its place under the cursor.
   const promptedPermission = createMemo((previous?: PermissionRequest) => {
@@ -1002,7 +1004,12 @@ export function Session(props: {
       },
     )
   })
-  const findIndex = createMemo(() => Math.max(0, findList().findIndex((match) => sameFindMatch(match, findSelected()))))
+  const findIndex = createMemo(() =>
+    Math.max(
+      0,
+      findList().findIndex((match) => sameFindMatch(match, findSelected())),
+    ),
+  )
   const findCurrent = () => findList()[findIndex()]
   // The match a reveal is waiting for, and where a part last rendered the current match.
   let findSeek: FindMatch | undefined
@@ -1481,7 +1488,9 @@ export function Session(props: {
       },
       run: () => {
         const lastAssistantMessage = messagesBeforeRevert().findLast(
-          (msg) => msg.type === "assistant" || (msg.type === "compaction" && msg.status === "completed" && msg.summary.trim() !== ""),
+          (msg) =>
+            msg.type === "assistant" ||
+            (msg.type === "compaction" && msg.status === "completed" && msg.summary.trim() !== ""),
         )
         if (!lastAssistantMessage) {
           toast.show({ message: "No assistant messages found", variant: "error" })
@@ -1819,9 +1828,7 @@ export function Session(props: {
                   onMouseOut={() => setLatestHovered(false)}
                   onMouseUp={toBottom}
                 >
-                  <text
-                    fg={latestHovered() ? theme.text.action.secondary.hovered : theme.text.action.secondary.base}
-                  >
+                  <text fg={latestHovered() ? theme.text.action.secondary.hovered : theme.text.action.secondary.base}>
                     Jump to latest ↓
                   </text>
                 </box>
@@ -1867,12 +1874,7 @@ export function Session(props: {
                     }}
                   </Show>
                 </Match>
-                <Match
-                  when={
-                    session() &&
-                    currentLocation.error?.location.directory === session()!.location.directory
-                  }
-                >
+                <Match when={session() && currentLocation.error?.location.directory === session()!.location.directory}>
                   <SessionLocationMissing
                     directory={session()!.location.directory}
                     projectID={session()!.projectID}
@@ -3218,9 +3220,7 @@ function BlockTool(props: BlockToolProps) {
               <Show
                 when={props.spinner}
                 fallback={
-                  <text
-                    fg={permission() ? theme.text.feedback.warning.base : (props.headerColor ?? theme.text.muted)}
-                  >
+                  <text fg={permission() ? theme.text.feedback.warning.base : (props.headerColor ?? theme.text.muted)}>
                     {title()}
                   </text>
                 }
@@ -3380,6 +3380,14 @@ function ShellDisplay(props: {
     void loadBackgroundOutput()
     const interval = setInterval(() => void loadBackgroundOutput(), 1_000)
     onCleanup(() => clearInterval(interval))
+  })
+  // A script's row keeps no result of its own, so fetch what its shell printed once it settled: a short command has
+  // already left the live registry, and a row mounted later never saw it run.
+  createEffect(() => {
+    if (props.part !== undefined || props.shellID === undefined) return
+    if (props.status === "running" || props.output !== undefined) return
+    if (data.shell.get(props.shellID)) return
+    void loadBackgroundOutput(true)
   })
   const output = createMemo(() => {
     if (props.status === "streaming") return ""
@@ -3553,15 +3561,15 @@ function Read(props: ToolProps) {
         Read {pathFormatter.format(stringValue(props.input.path))}
         <Show when={props.input.offset !== undefined || props.input.limit !== undefined}>
           :{finiteNumber(props.input.offset) || 1}-
-          {props.input.limit ? (finiteNumber(props.input.offset) || 1) + (finiteNumber(props.input.limit) || 0) - 1 : ""}
+          {props.input.limit
+            ? (finiteNumber(props.input.offset) || 1) + (finiteNumber(props.input.limit) || 0) - 1
+            : ""}
         </Show>
       </InlineTool>
       <For each={loaded()}>
         {(filepath) => (
           <box paddingLeft={3}>
-            <text fg={theme.text.muted}>
-              ↳ Loaded {pathFormatter.format(filepath)}
-            </text>
+            <text fg={theme.text.muted}>↳ Loaded {pathFormatter.format(filepath)}</text>
           </box>
         )}
       </For>
@@ -3680,41 +3688,57 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
     return expanded() ? expandedColor() : theme.text.muted
   })
 
+  // A script's shell renders as a direct call's does, including its output, which streams by shell ID.
   return (
-    <box
-      paddingLeft={3}
-      onMouseOver={() => expandable() && setHover(true)}
-      onMouseOut={() => setHover(false)}
-      onMouseUp={() => {
-        if (!expandable() || renderer.getSelection()?.getSelectedText()) return
-        setExpanded((value) => !value)
-      }}
-    >
-      <box flexDirection="row">
-        <box width={INLINE_TOOL_ICON_WIDTH} flexShrink={0}>
-          <text fg={color()}>{props.call().status === "error" ? "✗" : "›"}</text>
+    <Switch>
+      <Match when={canonicalToolName(props.call().tool) === "shell" && props.call().input !== undefined}>
+        <box marginTop={1}>
+          <ShellDisplay
+            shellID={props.call().shellID}
+            command={stringValue(props.call().input?.command)}
+            workdir={stringValue(props.call().input?.workdir)}
+            status={props.call().status}
+            error={props.call().status === "error" ? "Command failed" : undefined}
+          />
         </box>
-        <text flexGrow={1} wrapMode="none" truncate fg={color()}>
-          {expanded() ? props.call().tool : executeCallSummary(props.call())}
-        </text>
-      </box>
-      <Show when={expanded()}>
-        <box paddingLeft={1} border={["left"]} borderColor={expandedColor()}>
-          <For each={input()}>
-            {([key, value]) => (
-              <box flexDirection="row">
-                <text flexShrink={0} fg={theme.text.muted}>
-                  {key}:{" "}
-                </text>
-                <text flexGrow={1} wrapMode="word" fg={theme.text.base}>
-                  {typeof value === "string" ? value : JSON.stringify(value, null, 2)}
-                </text>
-              </box>
-            )}
-          </For>
+      </Match>
+      <Match when={true}>
+        <box
+          paddingLeft={3}
+          onMouseOver={() => expandable() && setHover(true)}
+          onMouseOut={() => setHover(false)}
+          onMouseUp={() => {
+            if (!expandable() || renderer.getSelection()?.getSelectedText()) return
+            setExpanded((value) => !value)
+          }}
+        >
+          <box flexDirection="row">
+            <box width={INLINE_TOOL_ICON_WIDTH} flexShrink={0}>
+              <text fg={color()}>{props.call().status === "error" ? "✗" : "›"}</text>
+            </box>
+            <text flexGrow={1} wrapMode="none" truncate fg={color()}>
+              {expanded() ? props.call().tool : executeCallSummary(props.call())}
+            </text>
+          </box>
+          <Show when={expanded()}>
+            <box paddingLeft={1} border={["left"]} borderColor={expandedColor()}>
+              <For each={input()}>
+                {([key, value]) => (
+                  <box flexDirection="row">
+                    <text flexShrink={0} fg={theme.text.muted}>
+                      {key}:{" "}
+                    </text>
+                    <text flexGrow={1} wrapMode="word" fg={theme.text.base}>
+                      {typeof value === "string" ? value : JSON.stringify(value, null, 2)}
+                    </text>
+                  </box>
+                )}
+              </For>
+            </box>
+          </Show>
         </box>
-      </Show>
-    </box>
+      </Match>
+    </Switch>
   )
 }
 

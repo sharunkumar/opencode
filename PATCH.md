@@ -71,6 +71,10 @@ Tab selects the next agent. Shift+Tab selects the previous agent. A colored list
 
 An agent without a `color` gets a stable color from its id.
 
+## Code Mode Shell Rows
+
+Inside `execute`, a `tools.shell(...)` call renders like a direct `shell` call: its command, a spinner while it runs, and its output streamed by shell ID. Rows carry the shell's ID (`ExecuteCall.shellID`) from the shell's `context.progress` update. To keep that update, the durable runner in `tool.ts` no longer drops the progress a `start` phase is given; a plugin's durable `start` should report only what its caller shows.
+
 ## No Default Shell and Execute Timeout
 
 A direct `shell` call and the `execute` call (`full_codemode`) have no default timeout. A call waits until the command or script finishes. A `timeout` set on the call still applies: a foreground call that passes it moves to the background, and a background shell command stops. For `shell`, `timeout: 0` also means no timeout.

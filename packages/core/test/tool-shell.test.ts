@@ -1551,6 +1551,46 @@ describe("ShellTool", () => {
     }),
   )
 
+  codeModeIt.live("puts a running script shell's ID on its row so a client can stream its output", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const command = progressOverflowCommand(6, "release")
+          const rows: Array<Array<{ tool: string; status: string; shellID?: string }>> = []
+          const running = yield* executeTool(registry, {
+            sessionID,
+            ...toolIdentity,
+            progress: (update) =>
+              Effect.sync(() => {
+                rows.push((update.toolCalls ?? []) as Array<{ tool: string; status: string; shellID?: string }>)
+              }),
+            call: {
+              type: "tool-call",
+              id: "call-shell-row",
+              name: "execute",
+              input: { code: `return await tools.shell(${JSON.stringify({ command })})` },
+            },
+          }).pipe(Effect.forkScoped({ startImmediately: true }))
+          // The publish that carries the ID is throttled, so read the rows as they arrive rather than after the call.
+          const shellID = yield* Effect.gen(function* () {
+            for (let attempt = 0; attempt < 150; attempt++) {
+              const row = rows.flat().findLast((row) => row.tool === "shell" && row.shellID !== undefined)
+              if (row?.shellID !== undefined) return row.shellID
+              yield* Effect.promise(() => Bun.sleep(20))
+            }
+            return yield* Effect.die("no progress row carried the shell's ID")
+          })
+          expect((yield* Shell.Service.use((service) => service.get(ID.make(shellID)))).status).toBe("running")
+
+          yield* Effect.promise(() => Bun.write(path.join(tmp.path, "release"), ""))
+          const result = yield* Fiber.join(running)
+          expect(result.status).toBe("completed")
+          expect(result.metadata?.toolCalls).toMatchObject([{ tool: "shell", status: "completed", shellID }])
+        }),
+      )
+    }),
+  )
   codeModeIt.live("runs a multi-line command from an input block exactly, in a script and in an automation", () =>
     withTempDir((tmp) => {
       reset()
@@ -2217,7 +2257,11 @@ describe("ShellTool", () => {
           const shell = yield* Shell.Service
           expect((yield* shell.get(id)).status).toBe("running")
           const jobs = yield* Job.Service
-          expect(yield* jobs.cancel(id, { source: "user" })).toMatchObject({ id, status: "cancelled", cancelled_by: "user" })
+          expect(yield* jobs.cancel(id, { source: "user" })).toMatchObject({
+            id,
+            status: "cancelled",
+            cancelled_by: "user",
+          })
           // Cancelling stops the command and keeps it, output file included.
           expect((yield* shell.wait(id)).status).toBe("killed")
           expect(yield* shell.list()).toEqual([])

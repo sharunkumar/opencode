@@ -452,7 +452,7 @@ const layer = Layer.effect(
               "gen_ai.agent.name": context.agent,
             })
             if (callID === undefined) yield* permission.nested(id, context.id)
-            const phase = { ...context, id, codemode: true, progress: () => Effect.void, cancel: undefined }
+            const phase = { ...context, id, codemode: true, cancel: undefined }
             const event = yield* beforeExecute(name, tool, input, phase)
             const selected = event.tool === name ? tool : tools.get(event.tool)
             // A renamed call to a missing tool fails as it does on dev, before the after hook.

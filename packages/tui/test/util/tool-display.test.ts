@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   canonicalToolName,
+  executeCalls,
   finiteNumber,
   primitiveInputSummary,
   toolDisplayMetadata,
@@ -17,6 +18,24 @@ test("normalizes shared tool primitives", () => {
   expect([finiteNumber(-1.5), finiteNumber(Number.NaN), finiteNumber("1")]).toEqual([-1.5, undefined, undefined])
   expect(primitiveInputSummary({ command: "pwd", count: 2, nested: {} })).toBe("[command=pwd, count=2]")
   expect(primitiveInputSummary({ path: "src/a.ts", line: 2 }, ["path"])).toBe("[line=2]")
+})
+
+describe("executeCalls", () => {
+  test("keeps the shell ID a script's running shell reported", () => {
+    expect(
+      executeCalls([
+        { tool: "read", status: "completed", input: { path: "a.ts" } },
+        { tool: "shell", status: "running", input: { command: "bun test" }, shellID: "sh_1" },
+        { tool: "shell", status: "completed", input: { command: "pwd" }, shellID: 2 },
+        { tool: "shell", status: "paused" },
+        "nope",
+      ]),
+    ).toEqual([
+      { tool: "read", status: "completed", input: { path: "a.ts" } },
+      { tool: "shell", status: "running", input: { command: "bun test" }, shellID: "sh_1" },
+      { tool: "shell", status: "completed", input: { command: "pwd" } },
+    ])
+  })
 })
 
 describe("webSearchProviderLabel", () => {
