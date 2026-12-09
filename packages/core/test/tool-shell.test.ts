@@ -2379,7 +2379,7 @@ describe("ShellTool", () => {
             call({ command: progressOverflowCommand(0, "release"), background: true }, "call-cancelled-retain"),
           )
           const cancelled = ID.make(String(result.metadata?.shellID))
-          yield* jobs.cancel(cancelled)
+          yield* jobs.cancel(cancelled, { source: "user" })
           expect((yield* shell.wait(cancelled)).status).toBe("killed")
           // The tool's shells are retained, but this job's shell was released when it was cancelled, so newer
           // unretained completions take it past the cap.
@@ -2732,7 +2732,7 @@ describe("ShellTool", () => {
           const found = fake?.processes.find((item) => item.pipe?.output_path === info.file)
           expect(found?.pipe?.metadata).toMatchObject({ id: info.id })
           expect(found?.pipe?.metadata).not.toHaveProperty("retain")
-          yield* jobs.cancel(info.id)
+          yield* jobs.cancel(info.id, { source: "user" })
         }),
       )
     }),

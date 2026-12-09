@@ -531,7 +531,10 @@ describe("Job", () => {
         cancel: Effect.sync(() => void cancelled.push("shell_cancel_quiet")),
       })
       yield* jobs.background(quiet.id)
-      expect(yield* jobs.cancel(quiet.id, { quiet: true })).toMatchObject({ status: "cancelled", quiet: true })
+      expect(yield* jobs.cancel(quiet.id, { quiet: true, source: "user" })).toMatchObject({
+        status: "cancelled",
+        quiet: true,
+      })
       expect(cancelled).toContain("shell_cancel_quiet")
       expect(seen).toEqual([true])
       expect(yield* jobs.get(quiet.id)).toBeUndefined()

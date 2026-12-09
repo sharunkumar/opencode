@@ -166,7 +166,7 @@ describe("execute timeout and background", () => {
       const sessionID = Session.ID.make("ses_cancel")
       const fiber = yield* h.run(context(sessionID), script(60_000)).pipe(Effect.forkDetach)
       yield* Deferred.await(h.blocking)
-      const cancelled = yield* h.jobs.cancelSession(sessionID, { quiet: true })
+      const cancelled = yield* h.jobs.cancelSession(sessionID, { quiet: true, source: "session" })
       expect(cancelled.map((job) => job.status)).toEqual(["cancelled"])
       // A stop closes the job's scope, which interrupts its run before it reports a result. The blocked call must
       // treat the cancelled job as an interruption, not wait for a result that will never arrive.
@@ -182,7 +182,7 @@ describe("execute timeout and background", () => {
       expect((yield* h.jobs.get(String(result.metadata?.jobID)))?.status).toBe("running")
       // A quietly cancelled script sends no notice and leaves no outbox row.
       const cancelled = yield* h.run(context("ses_bg_timeout"), script(60_000), { background: true })
-      yield* h.jobs.cancel(String(cancelled.metadata?.jobID), { quiet: true })
+      yield* h.jobs.cancel(String(cancelled.metadata?.jobID), { quiet: true, source: "user" })
       yield* Deferred.await(h.notified)
       expect(h.notices).toHaveLength(1)
       expect(h.notices[0]?.metadata).toMatchObject({ jobID: result.metadata?.jobID, state: "completed" })
@@ -197,7 +197,7 @@ describe("execute timeout and background", () => {
       const result = yield* h.run(context("ses_bg_cancel"), script(60_000), { background: true })
       const jobID = String(result.metadata?.jobID)
       expect((yield* h.jobs.get(jobID))?.status).toBe("running")
-      yield* h.jobs.cancel(jobID)
+      yield* h.jobs.cancel(jobID, { source: "user" })
       yield* Deferred.await(h.notified)
       expect(h.notices).toHaveLength(1)
       expect(h.notices[0]?.metadata).toMatchObject({ jobID, state: "cancelled" })
@@ -213,7 +213,7 @@ describe("execute timeout and background", () => {
       const result = yield* h.run(context(sessionID), script(60_000), { background: true })
       const jobID = String(result.metadata?.jobID)
       expect((yield* h.jobs.get(jobID))?.status).toBe("running")
-      yield* h.jobs.cancelSession(sessionID)
+      yield* h.jobs.cancelSession(sessionID, { source: "session" })
       // A teardown cancel stops the job without a notice, so the interrupted session is not woken again.
       yield* Effect.sleep("50 millis")
       expect(h.notices).toEqual([])

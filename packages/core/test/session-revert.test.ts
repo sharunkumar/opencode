@@ -241,9 +241,9 @@ describe("Session.revert files", () => {
           expect((yield* jobs.get(directRunID))?.status).toBe("cancelled")
           expect((yield* jobs.get(plainRunID))?.status).toBe("running")
         } finally {
-          yield* jobs.cancel(userRunID, { quiet: true })
-          yield* jobs.cancel(directRunID, { quiet: true })
-          yield* jobs.cancel(plainRunID, { quiet: true })
+          yield* jobs.cancel(userRunID, { quiet: true, source: "user" })
+          yield* jobs.cancel(directRunID, { quiet: true, source: "session" })
+          yield* jobs.cancel(plainRunID, { quiet: true, source: "session" })
           repl.forget(created.id)
         }
       }).pipe(Effect.scoped),

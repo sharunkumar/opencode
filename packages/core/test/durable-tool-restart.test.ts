@@ -1187,7 +1187,7 @@ describe("Code Mode scripts across a graceful restart", () => {
       expect(tool.cancels).toEqual([])
 
       const jobs = Context.get(app, Job.Service)
-      yield* jobs.cancel(runID)
+      yield* jobs.cancel(runID, { source: "session" })
       yield* waitFor(() => Effect.sync(() => tool.cancels.length === 1))
       // The script's inner durable work is stopped and its snapshot and local run are gone.
       expect(tool.cancels).toEqual([{ token: "work-1" }])

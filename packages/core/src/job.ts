@@ -73,8 +73,8 @@ export type CancelSource = "user" | "agent" | "session"
 export interface CancelOptions {
   /** Leave no completion notice: the caller reports the cancel itself. */
   readonly quiet?: boolean
-  /** Who cancelled. A plain cancel defaults to the user, a session stop to the session. */
-  readonly source?: CancelSource
+  /** Who cancelled. Every cancel names its source. */
+  readonly source: CancelSource
 }
 
 export type Info = {
@@ -187,9 +187,9 @@ export interface Interface {
   readonly background: (id: string) => Effect.Effect<Info | undefined>
   readonly backgroundAll: (input: BackgroundAllInput) => Effect.Effect<Info[]>
   /** With `quiet`, no completion notice follows and the job's outbox row is removed. */
-  readonly cancel: (id: string, options?: CancelOptions) => Effect.Effect<Info | undefined>
+  readonly cancel: (id: string, options: CancelOptions) => Effect.Effect<Info | undefined>
   /** With `quiet`, like a quiet `cancel` for each job: none of them sends a notice. */
-  readonly cancelSession: (sessionID: SessionSchema.ID, options?: CancelOptions) => Effect.Effect<Info[]>
+  readonly cancelSession: (sessionID: SessionSchema.ID, options: CancelOptions) => Effect.Effect<Info[]>
   readonly pendingBackground: Effect.Effect<readonly Background[]>
   readonly runningBackground: Effect.Effect<readonly Recovery[]>
   readonly backgroundJobs: Effect.Effect<readonly JobList.Item[]>
@@ -638,7 +638,7 @@ export const make = Effect.gen(function* () {
   }, Effect.uninterruptible)
 
   const cancel: Interface["cancel"] = Effect.fn("Job.cancel")((id, options) =>
-    cancelInternal(id, options?.quiet ? "quiet" : "caller", options?.source ?? "user"),
+    cancelInternal(id, options.quiet ? "quiet" : "caller", options.source),
   )
 
   const cancelSession: Interface["cancelSession"] = Effect.fn("Job.cancelSession")(function* (sessionID, options) {
@@ -646,7 +646,7 @@ export const make = Effect.gen(function* () {
       .filter((job) => job.info.status === "running" && matchesSession(job, sessionID))
       .map((job) => job.info.id)
     const cancelled = yield* Effect.forEach(ids, (id) =>
-      cancelInternal(id, options?.quiet ? "quiet" : "teardown", options?.source ?? "session"),
+      cancelInternal(id, options.quiet ? "quiet" : "teardown", options.source),
     )
     yield* db
       .delete(JobTable)

@@ -626,7 +626,7 @@ const layer = Layer.effect(
                 )
                   ids.add(recovery.jobID)
               }
-              yield* Effect.forEach(ids, (runID) => jobs.cancel(runID), { discard: true })
+              yield* Effect.forEach(ids, (runID) => jobs.cancel(runID, { source: "session" }), { discard: true })
             }),
           }),
         clear: sessions.operations.revert.clear,

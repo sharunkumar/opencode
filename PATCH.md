@@ -173,7 +173,7 @@ The plugin `custom.tool.cancel-hints` tells the model to use `cancel`. It adds t
 
 ## Cancel Sources
 
-Every job cancel names its source: `user`, `agent` (the `cancel` tool), or `session` (the owning session stopped). Shell notices say who cancelled the command, for example "Command cancelled by the user". A shell that the user kills (`ctrl+d` in the shell tab) reports "cancelled", not "failed".
+Every job cancel names its source: `user`, `agent` (the `cancel` tool), or `session` (the owning session stopped). It is a required argument on `Job.cancel` and `Job.cancelSession`; there is no default, so upstream call sites need one added when they arrive. Shell notices say who cancelled the command, for example "Command cancelled by the user". A shell that the user kills (`ctrl+d` in the shell tab) reports "cancelled", not "failed".
 
 ## Session Roots
 
