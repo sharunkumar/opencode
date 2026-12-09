@@ -28,7 +28,7 @@ import { host } from "./plugin/host"
 
 function watched(directories: string[]): Watcher.WatchInput[] {
   return directories.flatMap((directory) =>
-    InstructionDiscovery.discoverable({ claude: true }).map((name) => ({
+    InstructionDiscovery.filenames({ claude: true }).map((name) => ({
       path: path.join(directory, name),
       type: "file",
     })),
@@ -37,7 +37,9 @@ function watched(directories: string[]): Watcher.WatchInput[] {
 
 function watchedGlobal(global: string, home: string): Watcher.WatchInput[] {
   return [
-    ...InstructionDiscovery.filenames.map((name) => ({ path: path.join(global, name), type: "file" }) as const),
+    ...InstructionDiscovery.filenames({ claude: false }).map(
+      (name) => ({ path: path.join(global, name), type: "file" }) as const,
+    ),
     { path: path.join(home, ".claude", "CLAUDE.md"), type: "file" },
   ]
 }
@@ -767,7 +769,7 @@ describe("ConfigInstructionPlugin.Plugin", () => {
       )
 
       const repo = path.resolve("/repo")
-      expect(observed).toEqual(InstructionDiscovery.discoverable({ claude: true }).map((name) => path.join(repo, name)))
+      expect(observed).toEqual(InstructionDiscovery.filenames({ claude: true }).map((name) => path.join(repo, name)))
     }),
   )
 

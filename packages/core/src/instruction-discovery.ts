@@ -14,7 +14,7 @@ export class File extends Schema.Class<File>("InstructionDiscovery.File")({
 }) {}
 
 /** Filenames discovered as ambient and nested instruction files. */
-export const filenames = ["AGENTS.md", "CLAUDE.local.md", "AGENTS.local.md", "PATCH.md"]
+const forkFilenames = ["AGENTS.md", "CLAUDE.local.md", "AGENTS.local.md", "PATCH.md"]
 
 const Files = Schema.Array(File)
 const key = Instructions.Key.make("core/instructions")
@@ -128,8 +128,8 @@ export function configured(options?: Options) {
 export const node = configured()
 
 // CLAUDE.md stands in for AGENTS.md in a directory that has none.
-export function discoverable(discovery: Pick<Interface, "claude">) {
-  return discovery.claude ? [...filenames, "CLAUDE.md"] : [...filenames]
+export function filenames(discovery: Pick<Interface, "claude">) {
+  return discovery.claude ? [...forkFilenames, "CLAUDE.md"] : [...forkFilenames]
 }
 
 export function render(files: ReadonlyArray<File>) {

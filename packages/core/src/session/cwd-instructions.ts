@@ -88,7 +88,7 @@ const layer = Layer.effect(
           environment: cwd.environment,
           start: cwd.absolute,
           stop,
-          names: InstructionDiscovery.discoverable(discovery),
+          names: InstructionDiscovery.filenames(discovery),
           formatPath: (target) => SessionCwd.format(cwd, target, environment.id),
         })
         // On a transient error, preserve previously loaded instructions via `unavailable`; when nothing

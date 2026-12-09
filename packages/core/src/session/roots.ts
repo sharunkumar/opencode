@@ -94,7 +94,7 @@ const layer = Layer.effect(
     const rootFiles = Effect.fn("SessionRoots.files")(function* (directory: AbsolutePath, listed: ReadonlySet<string>) {
       const stop = (yield* Project.root(fs, directory)) ?? directory
       const walked = yield* fs
-        .up({ targets: [...InstructionDiscovery.filenames], start: directory, stop, type: "file" })
+        .up({ targets: InstructionDiscovery.filenames(discovery), start: directory, stop, type: "file" })
         .pipe(Effect.orElseSucceed(() => [] as string[]))
       const paths = [...new Set(yield* Effect.forEach(walked, fs.resolve))].filter(
         (file) => !listed.has(file) && !FSUtil.contains(configReal, file),

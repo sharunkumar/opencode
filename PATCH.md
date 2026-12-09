@@ -202,4 +202,4 @@ The plugin `custom.tool.show` adds `show_image` and `show_video` (namespace `sho
 
 ## Instruction Filenames
 
-`InstructionDiscovery.filenames` lists the instruction files that load automatically: `AGENTS.md`, `CLAUDE.local.md`, `AGENTS.local.md`, and `PATCH.md`. The walk at startup and the walk at read time use this list.
+`InstructionDiscovery.filenames(discovery)` lists the instruction files that load automatically: `AGENTS.md`, `CLAUDE.local.md`, `AGENTS.local.md`, and `PATCH.md`, plus `CLAUDE.md` when discovery allows it. Upstream's function keeps its name and signature; the fork list lives inside it, so upstream call sites work unchanged.
