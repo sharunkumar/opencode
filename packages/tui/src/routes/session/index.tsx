@@ -57,6 +57,7 @@ import { FilePath } from "../../ui/file-path"
 import {
   canonicalToolName,
   executeCalls,
+  groupShellCalls,
   executeCallSummary,
   finiteNumber,
   primitiveInputSummary,
@@ -3742,6 +3743,47 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
   )
 }
 
+// A script's shells, folded into one row that expands into the blocks they render as.
+function ShellGroup(props: { calls: readonly ExecuteCall[] }) {
+  const theme = useTheme()
+  const renderer = useRenderer()
+  const [expanded, setExpanded] = createSignal(false)
+  const running = createMemo(() => props.calls.some((call) => call.status === "running"))
+  const failed = createMemo(() => props.calls.filter((call) => call.status === "error").length)
+  const color = createMemo(() => (failed() ? theme.text.feedback.error.base : theme.text.muted))
+  const label = createMemo(() => {
+    const count = `${props.calls.length} shell${props.calls.length === 1 ? "" : "s"}`
+    const errors = failed() === 0 ? "" : ` · ${failed()} failed`
+    return expanded() ? count + errors : `${count}${errors} · click to show`
+  })
+
+  return (
+    <box
+      paddingLeft={3}
+      onMouseUp={() => {
+        if (renderer.getSelection()?.getSelectedText()) return
+        setExpanded((value) => !value)
+      }}
+    >
+      <box flexDirection="row">
+        <box width={INLINE_TOOL_ICON_WIDTH} flexShrink={0}>
+          <Show when={running()} fallback={<text fg={color()}>{failed() ? "✗" : "›"}</text>}>
+            <Spinner color={color()} />
+          </Show>
+        </box>
+        <text flexGrow={1} wrapMode="none" truncate fg={color()}>
+          {label()}
+        </text>
+      </box>
+      <Show when={expanded()}>
+        <box flexDirection="column">
+          <For each={props.calls}>{(call) => <ExecuteCallView call={() => call} />}</For>
+        </box>
+      </Show>
+    </box>
+  )
+}
+
 // The `execute` tool streams child tool calls through metadata, not a child session like Task.
 function Execute(props: ToolProps) {
   const ctx = use()
@@ -3749,6 +3791,11 @@ function Execute(props: ToolProps) {
   const dialog = useDialog()
   const isLoading = createMemo(() => props.part.state.status === "streaming" || props.part.state.status === "running")
   const calls = createMemo(() => executeCalls(props.metadata.toolCalls))
+  // A script that ran many shells shows them as one group, so a fan-out does not bury the rest of the transcript.
+  const shells = createMemo(() => groupShellCalls(calls()))
+  const rows = createMemo(() =>
+    shells().grouped ? calls().filter((call) => canonicalToolName(call.tool) !== "shell") : calls(),
+  )
   // One block per change a script made, in order; a change past the size cap or to a binary file has no patch.
   const files = createMemo(() => parseScriptChanges(props.metadata.files))
   const output = createMemo(() => stripAnsi(props.output?.trim() ?? ""))
@@ -3775,7 +3822,10 @@ function Execute(props: ToolProps) {
       >
         execute
       </InlineTool>
-      <Index each={calls()}>{(call) => <ExecuteCallView call={call} />}</Index>
+      <Index each={rows()}>{(call) => <ExecuteCallView call={call} />}</Index>
+      <Show when={shells().grouped}>
+        <ShellGroup calls={shells().shells} />
+      </Show>
       <Show when={showOutput()}>
         <box paddingLeft={3}>
           <For each={outputPreview().split("\n")}>

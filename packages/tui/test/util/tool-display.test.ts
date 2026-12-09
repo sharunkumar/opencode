@@ -3,6 +3,7 @@ import {
   canonicalToolName,
   executeCalls,
   finiteNumber,
+  groupShellCalls,
   primitiveInputSummary,
   toolDisplayMetadata,
   webSearchProviderLabel,
@@ -35,6 +36,22 @@ describe("executeCalls", () => {
       { tool: "shell", status: "running", input: { command: "bun test" }, shellID: "sh_1" },
       { tool: "shell", status: "completed", input: { command: "pwd" } },
     ])
+  })
+})
+
+describe("groupShellCalls", () => {
+  test("groups a script's shells once it ran more than the threshold", () => {
+    const shell = (index: number) => ({ tool: "shell", status: "completed" as const, shellID: `sh_${index}` })
+    const read = { tool: "read", status: "completed" as const, input: { path: "a.ts" } }
+    expect(groupShellCalls([shell(1), read, shell(2), shell(3)])).toMatchObject({ grouped: false })
+    expect(groupShellCalls([shell(1), read, shell(2), shell(3), shell(4)])).toMatchObject({
+      grouped: true,
+      shells: [shell(1), shell(2), shell(3), shell(4)],
+    })
+    // A bash call is a shell call: the fork renders both the same way.
+    expect(groupShellCalls([{ tool: "bash", status: "completed" }, shell(1), shell(2), shell(3)])).toMatchObject({
+      grouped: true,
+    })
   })
 })
 

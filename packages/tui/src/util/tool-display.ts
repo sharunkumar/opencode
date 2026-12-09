@@ -44,6 +44,14 @@ export function executeCalls(value: unknown): ExecuteCall[] {
   })
 }
 
+/** A script that ran more shells than this shows them as one group, expanded on click. */
+export const SHELL_GROUP_THRESHOLD = 3
+
+export function groupShellCalls(calls: readonly ExecuteCall[]) {
+  const shells = calls.filter((call) => canonicalToolName(call.tool) === "shell")
+  return { shells, grouped: shells.length > SHELL_GROUP_THRESHOLD }
+}
+
 export function executeCallSummary(call: ExecuteCall) {
   const args = primitiveInputSummary(call.input ?? {}).replace(/\s+/g, " ")
   return `${call.tool}${args ? ` ${args}` : ""}`
