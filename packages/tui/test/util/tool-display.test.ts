@@ -4,6 +4,7 @@ import {
   executeCalls,
   finiteNumber,
   groupShellCalls,
+  parseShowMedia,
   primitiveInputSummary,
   toolDisplayMetadata,
   webSearchProviderLabel,
@@ -36,6 +37,23 @@ describe("executeCalls", () => {
       { tool: "shell", status: "running", input: { command: "bun test" }, shellID: "sh_1" },
       { tool: "shell", status: "completed", input: { command: "pwd" } },
     ])
+  })
+})
+
+describe("parseShowMedia", () => {
+  test("reads the preview a show call leaves for the client, and nothing else", () => {
+    expect(parseShowMedia({ uri: "file:///tmp/a.png", mime: "image/png", name: "Pair 1", kind: "image" })).toEqual({
+      uri: "file:///tmp/a.png",
+      mime: "image/png",
+      name: "Pair 1",
+      kind: "image",
+    })
+    expect(parseShowMedia({ uri: "file:///tmp/a.mp4", mime: "video/mp4", name: "clip", kind: "video" })).toMatchObject({
+      kind: "video",
+    })
+    expect(parseShowMedia({ uri: "file:///tmp/a.png", mime: "image/png", name: "x", kind: "audio" })).toBeUndefined()
+    expect(parseShowMedia({ mime: "image/png", name: "x", kind: "image" })).toBeUndefined()
+    expect(parseShowMedia(undefined)).toBeUndefined()
   })
 })
 

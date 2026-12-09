@@ -24,6 +24,7 @@ export type ExecuteCall = {
   status: "running" | "completed" | "error" | "interrupted"
   input?: Record<string, unknown>
   shellID?: string
+  metadata?: Record<string, unknown>
 }
 
 export function executeCalls(value: unknown): ExecuteCall[] {
@@ -43,9 +44,30 @@ export function executeCalls(value: unknown): ExecuteCall[] {
         status,
         input: isRecord(call.input) ? call.input : undefined,
         ...(typeof call.shellID === "string" ? { shellID: call.shellID } : {}),
+        ...(isRecord(call.metadata) ? { metadata: call.metadata } : {}),
       },
     ]
   })
+}
+
+export type ShowMedia = {
+  uri: string
+  mime: string
+  name: string
+  kind: "image" | "video"
+}
+
+/** A `show.image` or `show.video` result: a preview path the client opens, never model content. */
+export function parseShowMedia(value: unknown): ShowMedia | undefined {
+  if (!isRecord(value)) return
+  const item = value
+  const uri = item.uri
+  const mime = item.mime
+  const name = item.name
+  const kind = item.kind
+  if (typeof uri !== "string" || typeof mime !== "string" || typeof name !== "string") return
+  if (kind !== "image" && kind !== "video") return
+  return { uri, mime, name, kind }
 }
 
 /** A script that ran more shells than this shows them as one group, expanded on click. */

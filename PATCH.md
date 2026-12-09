@@ -192,6 +192,10 @@ The plugin `custom.tool.session-move.disable` hides the `session_move` tool from
 
 The plugin `custom.tool.tabs` adds the `tabs` tool. It lists, opens, closes, and moves the session tabs of the TUI. It edits `<state>/<channel>/tui/tabs.json` under the lock of the TUI. It finds the channel and the scope (global or one directory) from the tab list that has the current session open. Running TUIs on that channel reload the change. The tool cannot select a tab. It has no RPC.
 
+## Show Files
+
+The plugin `custom.tool.show` adds `show_image` and `show_video` (namespace `show`: `tools.show.image(...)`, `tools.show.video(...)`). They show a file to the user as a preview that opens in the media viewer, and the model gets one line of text: the file is not read, so its bytes never enter context. The client reads `metadata.showMedia` (`uri`, `mime`, `name`, `kind`). Inside `execute`, a preview is drawn under the script's call rows like a `read` image. Files must be on the session's server or machine and pass the `read` permission.
+
 ## Revert Leaves Files Alone
 
 `/undo`, a message's Revert, and `/redo` move the conversation only; the files a revert covers are left as they are. Pass `files: true` to `session.revert.stage` to restore them.

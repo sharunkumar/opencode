@@ -41,6 +41,8 @@ const toolDisplays = new Set([
   "todowrite",
   "question",
   "skill",
+  "show_image",
+  "show_video",
 ])
 
 export function toolDisplay(tool: string) {

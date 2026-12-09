@@ -113,7 +113,11 @@ import { nextThinkingMode, type ThinkingMode } from "../../context/thinking"
 import { getScrollAcceleration } from "../../util/scroll"
 import { collapseShellOutput, collapseToolOutput } from "../../util/collapse-tool-output"
 import { Keymap, type KeymapCommand } from "../../context/keymap"
+import { MediaTile } from "../../component/media/tile"
+import type { MediaItem } from "../../component/media/model"
 import { usePathFormatter } from "../../context/path-format"
+import type { ShowMedia } from "../../util/tool-display"
+import { parseShowMedia } from "../../util/tool-display"
 import { useLocation } from "../../context/location"
 import { Slot } from "../../plugin/render"
 import { usePlugin } from "../../plugin/context"
@@ -2923,6 +2927,9 @@ function ToolPart(props: { part: SessionMessageAssistantTool; messageID: string;
       <Match when={display() === "skill"}>
         <Skill {...toolprops} />
       </Match>
+      <Match when={display() === "show_image" || display() === "show_video"}>
+        <ShowFile {...toolprops} />
+      </Match>
       <Match when={true}>
         <GenericTool {...toolprops} />
       </Match>
@@ -2936,6 +2943,42 @@ function ToolPart(props: { part: SessionMessageAssistantTool; messageID: string;
   ]
 }
 
+// A file the user is meant to look at. Its bytes stay out of the model, so the row draws the preview itself.
+function ShowMediaRow(props: { shown: ShowMedia }) {
+  const media = useMedia()
+  const theme = useTheme()
+  const renderer = useRenderer()
+  const pathFormatter = usePathFormatter()
+  const item = (): MediaItem => ({
+    id: `show:${props.shown.uri}`,
+    kind: props.shown.kind,
+    mime: props.shown.mime,
+    uri: props.shown.uri,
+    name: props.shown.name,
+  })
+  const open = () => {
+    if (renderer.getSelection()?.getSelectedText()) return
+    media.openViewer([item()], 0)
+  }
+  return (
+    <box paddingLeft={3} flexDirection="column" gap={0}>
+      <MediaTile item={item()} width={32} height={12} onOpen={open} />
+      <text fg={theme.text.muted}>
+        {props.shown.kind === "video" ? "▶ " : ""}
+        {pathFormatter.format(props.shown.name)}
+      </text>
+    </box>
+  )
+}
+
+function ShowFile(props: ToolProps) {
+  const shown = createMemo(() => parseShowMedia(props.metadata.showMedia))
+  return (
+    <Show when={shown()} fallback={<GenericTool {...props} />}>
+      {(value) => <ShowMediaRow shown={value()} />}
+    </Show>
+  )
+}
 function ToolImages(props: { tools: readonly ToolRef[] }) {
   const richMedia = useRichMedia()
   const images = createMemo(() => props.tools.flatMap((tool) => inlineToolImages(tool.part)))
@@ -3698,6 +3741,9 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
   // A script's shell renders as a direct call's does, including its output, which streams by shell ID.
   return (
     <Switch>
+      <Match when={parseShowMedia(props.call().metadata?.showMedia)}>
+        {(shown) => <ShowMediaRow shown={shown()} />}
+      </Match>
       <Match when={canonicalToolName(props.call().tool) === "shell" && props.call().input !== undefined}>
         <box marginTop={1}>
           <ShellDisplay

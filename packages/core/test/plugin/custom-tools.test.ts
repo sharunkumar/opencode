@@ -1,10 +1,12 @@
 import { describe, expect } from "bun:test"
 import path from "path"
+import { pathToFileURL } from "url"
 import { Agent } from "@opencode/core/agent"
 import { Location } from "@opencode/core/location"
 import { Plugin } from "@opencode/core/plugin"
 import { CustomCancelHintsPlugin } from "@opencode/core/plugin/custom/cancel-hints"
 import { CustomDisableSessionMovePlugin } from "@opencode/core/plugin/custom/disable-session-move"
+import { CustomShowPlugin } from "@opencode/core/plugin/custom/show"
 import { CustomSessionRootsPlugin } from "@opencode/core/plugin/custom/session-roots"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
@@ -104,6 +106,67 @@ describe("custom.session.roots", () => {
 
       yield* call("session_root_remove", path.relative(location.directory, root.path))
       expect((yield* sessions.get(session.id)).roots).toBeUndefined()
+    }),
+  )
+})
+
+describe("custom.tool.show", () => {
+  const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])
+
+  it.live("hands the client a preview and gives the model a line of text", () =>
+    Effect.gen(function* () {
+      const registry = yield* Tool.Service
+      const plugins = yield* host
+      const root = yield* tmpdirScoped()
+      const file = path.join(root.path, "shot.png")
+      yield* Effect.promise(() => Bun.write(file, png))
+      yield* CustomShowPlugin.Plugin.effect(plugins)
+
+      const result = yield* executeTool(registry, {
+        sessionID: Session.ID.make("ses_show_image"),
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-show-image",
+          name: "show_image",
+          input: { path: file, caption: "Pair 1" },
+        },
+      })
+      expect(result.status).toBe("completed")
+      expect(result.metadata).toMatchObject({
+        showMedia: { mime: "image/png", name: "Pair 1", kind: "image" },
+      })
+      expect(String((result.metadata as { showMedia?: { uri?: string } }).showMedia?.uri)).toBe(
+        pathToFileURL(file).href,
+      )
+      // The model gets one line and no file part, so the image never enters its context.
+      expect(result.content).toEqual([{ type: "text", text: "Shown to the user: Pair 1" }])
+    }),
+  )
+
+  it.live("refuses a file that is not the media kind it was asked for", () =>
+    Effect.gen(function* () {
+      const registry = yield* Tool.Service
+      const plugins = yield* host
+      const root = yield* tmpdirScoped()
+      const file = path.join(root.path, "notes.txt")
+      yield* Effect.promise(() => Bun.write(file, "plain text"))
+      yield* CustomShowPlugin.Plugin.effect(plugins)
+
+      expect(
+        yield* executeTool(registry, {
+          sessionID: Session.ID.make("ses_show_text"),
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-show-text", name: "show_image", input: { path: file } },
+        }),
+      ).toMatchObject({ status: "error" })
+      expect(
+        yield* executeTool(registry, {
+          sessionID: Session.ID.make("ses_show_text"),
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-show-video", name: "show_video", input: { path: file } },
+        }),
+      ).toMatchObject({ status: "error" })
     }),
   )
 })
