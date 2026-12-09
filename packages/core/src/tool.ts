@@ -648,8 +648,10 @@ const layer = Layer.effect(
           for (const [name, tool] of data.tools) {
             if (hidden?.has(name)) continue
             if (PermissionPolicy.isActionDenied(policy, tool.options?.permission ?? name)) continue
-            if (codeModeEnabled && defaultCodeMode(tool) && !keepDirect?.has(name)) {
+            if (codeModeEnabled && defaultCodeMode(tool)) {
               codemodeEntries.push([name, tool])
+              // A tool the policy keeps direct stays callable on its own and from a program.
+              if (keepDirect?.has(name)) direct.set(name, tool)
               continue
             }
             direct.set(name, tool)

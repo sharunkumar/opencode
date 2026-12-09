@@ -1551,6 +1551,41 @@ describe("ShellTool", () => {
     }),
   )
 
+  codeModeIt.live("keeps a shell the policy calls direct callable both ways", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const services = yield* CodeModeTool.services
+          const options = { mode: { full: true, agents: false }, services, tools: { direct: new Set(["shell"]) } }
+          const snapshot = yield* registry.snapshot(undefined, options)
+          expect(snapshot.definitions.map((definition) => definition.name)).toContain("shell")
+          const catalog = CodeModeCatalog.summarize(snapshot.codeModeCatalog!, { budget: 0 }).namespaces.flatMap(
+            (namespace) => namespace.entries,
+          )
+          expect(catalog.map((entry) => entry.path)).toContain("shell")
+
+          const result = yield* executeTool(
+            registry,
+            {
+              sessionID,
+              ...toolIdentity,
+              call: {
+                type: "tool-call",
+                id: "call-both-ways",
+                name: "execute",
+                input: { code: `return (await tools.shell(${JSON.stringify({ command: bodyExitCommand })})).output` },
+              },
+            },
+            options,
+          )
+          expect(result.status).toBe("completed")
+          expect(result.output.output).toBe("body")
+        }),
+      )
+    }),
+  )
+
   codeModeIt.live("puts a running script shell's ID on its row so a client can stream its output", () =>
     withTempDir((tmp) => {
       reset()

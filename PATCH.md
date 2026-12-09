@@ -85,7 +85,7 @@ Upstream's defaults (2 minutes for a direct `shell`, 2 minutes for `execute`) ar
 
 ## Direct Shell with `full_codemode`
 
-With `full_codemode`, `shell` is a direct tool and not part of the `execute` catalog (`direct` in `tool/model-policy.ts`).
+With `full_codemode`, `shell` is a direct tool and also stays in the `execute` catalog (`direct` in `tool/model-policy.ts`, applied in `Tool.snapshot`). A model can call it on its own or as `tools.shell(...)` in a script.
 
 ## Direct Search Tools with `full_codemode`
 
