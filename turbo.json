@@ -59,6 +59,7 @@
     },
     "test:fork": {
       "dependsOn": ["transit"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/script/fork-tests.json", "$TURBO_ROOT$/script/fork-tests.ts"],
       "outputs": []
     },
     "@opencode/desktop#test": {
