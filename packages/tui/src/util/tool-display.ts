@@ -21,7 +21,7 @@ export function primitiveInputSummary(input: Record<string, unknown>, omit: read
 
 export type ExecuteCall = {
   tool: string
-  status: "running" | "completed" | "error"
+  status: "running" | "completed" | "error" | "interrupted"
   input?: Record<string, unknown>
   shellID?: string
 }
@@ -32,7 +32,11 @@ export function executeCalls(value: unknown): ExecuteCall[] {
     if (!isRecord(call)) return []
     const tool = call.tool
     const status = call.status
-    if (typeof tool !== "string" || (status !== "running" && status !== "completed" && status !== "error")) return []
+    if (
+      typeof tool !== "string" ||
+      (status !== "running" && status !== "completed" && status !== "error" && status !== "interrupted")
+    )
+      return []
     return [
       {
         tool,

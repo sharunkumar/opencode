@@ -43,6 +43,7 @@ import { ShellSelect } from "./shell/select.js"
 import { Reference } from "./reference.js"
 import { Rpc } from "./rpc.js"
 import { WebSearch } from "./websearch.js"
+import { EnvSecretInstructions } from "./env-secret/instructions.js"
 import { ReferenceInstructions } from "./reference/instructions.js"
 import { ServerHandoff } from "./codemode/handoff-signal.js"
 import { SessionRunnerLLM } from "./session/runner/llm.js"
@@ -109,6 +110,7 @@ const nodes = [
   Image.node,
   SkillInstructions.node,
   SessionRoots.node,
+  EnvSecretInstructions.node,
   ReferenceInstructions.node,
   Form.node,
   Generate.node,

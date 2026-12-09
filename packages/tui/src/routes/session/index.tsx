@@ -731,13 +731,13 @@ export function Session(props: {
   onCleanup(() => {
     sessionDisposed = true
   })
-  // Restore the prompt when the free allowance or an OpenCode Go limit stops it, and offer OpenCode Go on the first free
-  // allowance hit in a day.
+  // Restore the prompt when the free allowance, an OpenCode Go limit or Go's standing stops it, and offer OpenCode Go on
+  // the first free allowance hit in a day.
   onCleanup(
     data.on("session.step.failed", async (event) => {
       const type = event.data.error.type
       if (event.data.sessionID !== route.sessionID) return
-      if (type !== "provider.free-limit" && type !== "provider.go-limit") return
+      if (type !== "provider.free-limit" && type !== "provider.go-limit" && type !== "provider.go-access") return
       if (handledLimits.has(event.data.assistantMessageID)) return
       handledLimits.add(event.data.assistantMessageID)
       const empty = (ref: PromptRef | undefined): ref is PromptRef =>
@@ -767,7 +767,7 @@ export function Session(props: {
       const current = prompt()
       if (!empty(current) || current.mode !== "normal") return
       if (restored) current.set(restored)
-      if (type === "provider.go-limit" || dialog.stack.length > 0) return
+      if (type !== "provider.free-limit" || dialog.stack.length > 0) return
       if (goUpsell.dontShow || goUpsellMemory.dontShow) return
       const now = Date.now()
       const seen = Math.max(goUpsell.lastSeenAt ?? 0, goUpsellMemory.lastSeenAt ?? 0)
@@ -1671,6 +1671,12 @@ export function Session(props: {
   Keymap.createLayer(() => ({
     mode: "global",
     commands: commands(),
+  }))
+
+  // Scrolling stays off while the media viewer covers the transcript.
+  Keymap.createLayer(() => ({
+    mode: "global",
+    enabled: () => !media.viewer(),
     bindings: globalCommands.map((command) => command.id),
   }))
 
@@ -3686,7 +3692,7 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
   const color = createMemo(() => {
     if (props.call().status === "error") return theme.text.feedback.error.base
     if (hover()) return theme.text.base
-    return expanded() ? expandedColor() : theme.text.muted
+    return expanded() || props.call().status === "interrupted" ? expandedColor() : theme.text.muted
   })
 
   // A script's shell renders as a direct call's does, including its output, which streams by shell ID.
@@ -3698,8 +3704,14 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
             shellID={props.call().shellID}
             command={stringValue(props.call().input?.command)}
             workdir={stringValue(props.call().input?.workdir)}
-            status={props.call().status}
-            error={props.call().status === "error" ? "Command failed" : undefined}
+            status={shellStatus(props.call().status)}
+            error={
+              props.call().status === "error"
+                ? "Command failed"
+                : props.call().status === "interrupted"
+                  ? "Command interrupted"
+                  : undefined
+            }
           />
         </box>
       </Match>
@@ -3742,6 +3754,10 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
     </Switch>
   )
 }
+
+// A stopped script call renders as an error, which is the only state ShellDisplay knows for it.
+const shellStatus = (status: ExecuteCall["status"]): "running" | "completed" | "error" =>
+  status === "interrupted" ? "error" : status
 
 // A script's shells, folded into one row that expands into the blocks they render as.
 function ShellGroup(props: { calls: readonly ExecuteCall[] }) {
