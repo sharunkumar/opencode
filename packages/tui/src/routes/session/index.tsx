@@ -2943,30 +2943,46 @@ function ToolPart(props: { part: SessionMessageAssistantTool; messageID: string;
   ]
 }
 
-// A file the user is meant to look at. Its bytes stay out of the model, so the row draws the preview itself.
-function ShowMediaRow(props: { shown: ShowMedia }) {
+const showMediaItem = (shown: ShowMedia): MediaItem => ({
+  id: `show:${shown.uri}`,
+  kind: shown.kind,
+  mime: shown.mime,
+  uri: shown.uri,
+  name: shown.name,
+})
+
+// Files the user is meant to look at. Their bytes stay out of the model, so the strip draws the previews itself.
+function ShowMediaStrip(props: { shows: readonly ShowMedia[] }) {
+  const ctx = use()
   const media = useMedia()
   const theme = useTheme()
   const renderer = useRenderer()
   const pathFormatter = usePathFormatter()
-  const item = (): MediaItem => ({
-    id: `show:${props.shown.uri}`,
-    kind: props.shown.kind,
-    mime: props.shown.mime,
-    uri: props.shown.uri,
-    name: props.shown.name,
-  })
-  const open = () => {
+  const items = createMemo(() => props.shows.map(showMediaItem))
+  const width = createMemo(() => Math.max(12, Math.min(28, Math.floor((ctx.width - 10) / Math.max(1, items().length)))))
+  const open = (index: number) => {
     if (renderer.getSelection()?.getSelectedText()) return
-    media.openViewer([item()], 0)
+    media.openViewer(items(), index)
   }
   return (
-    <box paddingLeft={3} flexDirection="column" gap={0}>
-      <MediaTile item={item()} width={32} height={12} onOpen={open} />
-      <text fg={theme.text.muted}>
-        {props.shown.kind === "video" ? "▶ " : ""}
-        {pathFormatter.format(props.shown.name)}
-      </text>
+    <box paddingLeft={3} marginTop={1} flexDirection="column" gap={0}>
+      <box flexDirection="row" gap={1}>
+        <For each={items()}>
+          {(item, index) => <MediaTile item={item} width={width()} height={12} onOpen={() => open(index())} />}
+        </For>
+      </box>
+      <box flexDirection="row" gap={1}>
+        <For each={props.shows}>
+          {(shown) => (
+            <box width={width()} flexShrink={0}>
+              <text fg={theme.text.muted}>
+                {shown.kind === "video" ? "▶ " : ""}
+                {pathFormatter.format(shown.name)}
+              </text>
+            </box>
+          )}
+        </For>
+      </box>
     </box>
   )
 }
@@ -2975,7 +2991,7 @@ function ShowFile(props: ToolProps) {
   const shown = createMemo(() => parseShowMedia(props.metadata.showMedia))
   return (
     <Show when={shown()} fallback={<GenericTool {...props} />}>
-      {(value) => <ShowMediaRow shown={value()} />}
+      {(value) => <ShowMediaStrip shows={[value()]} />}
     </Show>
   )
 }
@@ -3741,9 +3757,6 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
   // A script's shell renders as a direct call's does, including its output, which streams by shell ID.
   return (
     <Switch>
-      <Match when={parseShowMedia(props.call().metadata?.showMedia)}>
-        {(shown) => <ShowMediaRow shown={shown()} />}
-      </Match>
       <Match when={canonicalToolName(props.call().tool) === "shell" && props.call().input !== undefined}>
         <box marginTop={1}>
           <ShellDisplay
@@ -3855,6 +3868,13 @@ function Execute(props: ToolProps) {
   const calls = createMemo(() => executeCalls(props.metadata.toolCalls))
   // A script that ran many shells shows them as one group, so a fan-out does not bury the rest of the transcript.
   const shells = createMemo(() => groupShellCalls(calls()))
+  // Previews the script showed, in the order it showed them, drawn as one strip like a read image.
+  const shows = createMemo(() =>
+    calls().flatMap((call) => {
+      const shown = parseShowMedia(call.metadata?.showMedia)
+      return shown === undefined ? [] : [shown]
+    }),
+  )
   const rows = createMemo(() =>
     shells().grouped ? calls().filter((call) => canonicalToolName(call.tool) !== "shell") : calls(),
   )
@@ -3887,6 +3907,9 @@ function Execute(props: ToolProps) {
       <Index each={rows()}>{(call) => <ExecuteCallView call={call} />}</Index>
       <Show when={shells().grouped}>
         <ShellGroup calls={shells().shells} />
+      </Show>
+      <Show when={shows().length > 0}>
+        <ShowMediaStrip shows={shows()} />
       </Show>
       <Show when={showOutput()}>
         <box paddingLeft={3}>
