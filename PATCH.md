@@ -163,7 +163,7 @@ The plugins `custom.context` and `custom.sidebar.context` (TUI) fill the sidebar
 
 ## Pull Request Sidebar
 
-The plugins `custom.pull-requests` and `custom.sidebar.pull-requests` (TUI) fill the sidebar. It lists the pull requests that the chat links, as `owner/repo#n`. Click an entry to open it. The plugin option `hosts` adds enterprise hosts.
+The plugins `custom.pull-requests` and `custom.sidebar.pull-requests` (TUI) fill the sidebar. It lists the pull requests that the chat links, as `owner/repo#n`, with a GitHub-colored status icon on the left (`open`, `draft`, `merged`, `closed`, fetched via `gh` with caching). Click an entry to open it. The plugin option `hosts` adds enterprise hosts.
 
 ## Cancel Tool
 

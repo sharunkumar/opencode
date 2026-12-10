@@ -305,6 +305,11 @@ it.effect("collects pull request links from the transcript without duplicates", 
       "acme/app#12",
       "acme/reply#5",
     ])
+    expect(CustomPullRequestsPlugin.parseStatus('{"state":"open","draft":false,"merged":false}')).toBe("open")
+    expect(CustomPullRequestsPlugin.parseStatus('{"state":"open","draft":true,"merged":false}')).toBe("draft")
+    expect(CustomPullRequestsPlugin.parseStatus('{"state":"closed","draft":false,"merged":true}')).toBe("merged")
+    expect(CustomPullRequestsPlugin.parseStatus('{"state":"closed","draft":false,"merged":false}')).toBe("closed")
+    expect(CustomPullRequestsPlugin.parseStatus("not json")).toBeUndefined()
   }),
 )
 
