@@ -15,14 +15,16 @@ pub const FLAGS: &[&str] = &[
     "home_memory",
     "project_overlay",
     "opencode_api",
-    "mcp_skills",
     "compaction_jobs",
     "sqlite_fts",
     "litellm",
+    "portkey",
+    "kong",
     "browser_stream_tunnel",
     "identities",
     "rich_media",
     "mcp_apps",
+    "sidebar_multi_select",
     "env_secrets",
 ];
 

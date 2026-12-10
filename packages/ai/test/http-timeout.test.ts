@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Fiber, Layer, Redacted, Stream } from "effect"
+import { Deferred, Duration, Effect, Fiber, Layer, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { AI, ai, type AIError, LanguageModel, Media, Message } from "../src/effect.js"
 import { Realtime } from "../src/experimental.js"
@@ -113,6 +113,44 @@ describe("HTTP transport timeouts", () => {
     }),
   )
 
+  it.effect("applies a Duration timeout", () =>
+    Effect.gen(function* () {
+      const fiber = yield* ai
+        .generate(ai.request({ model, prompt: "Hello", http: { timeout: { headers: Duration.seconds(30) } } }))
+        .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("29 seconds")
+      expect(fiber.pollUnsafe()).toBeUndefined()
+      yield* TestClock.adjust("1 second")
+      const error = yield* Fiber.join(fiber)
+
+      expect(error.details).toEqual({ kind: "timeout", scope: "headers" })
+    }),
+  )
+
+  it.effect("reads a duration object as the whole-request timeout", () =>
+    Effect.gen(function* () {
+      const fiber = yield* ai
+        .generate(ai.request({ model, prompt: "Hello", http: { timeout: { seconds: 30 } } }))
+        .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("30 seconds")
+      const error = yield* Fiber.join(fiber)
+
+      expect(error.details).toEqual({ kind: "timeout", scope: "total" })
+    }),
+  )
+
+  it.effect("treats a zero whole-request timeout as no limit", () =>
+    Effect.gen(function* () {
+      const fiber = yield* ai
+        .generate(ai.request({ model, prompt: "Hello", http: { timeout: 0 } }))
+        .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("5 minutes")
+      const error = yield* Fiber.join(fiber)
+
+      expect(error.details).toEqual({ kind: "timeout", scope: "headers" })
+    }),
+  )
+
   it.effect("disables the header timeout with false", () =>
     Effect.gen(function* () {
       const fiber = yield* ai
@@ -189,7 +227,7 @@ describe("HTTP transport timeouts", () => {
   it.effect("applies provider-configured timeouts to every API method", () =>
     Effect.gen(function* () {
       const timeout = { headers: 1_000 }
-      const transport = { http: { timeout } }
+      const options = { http: { timeout } }
       const timedOpenAI = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" })
       const openaiConnection = {
         baseURL: "https://api.openai.test/v1/",
@@ -201,7 +239,7 @@ describe("HTTP transport timeouts", () => {
           auth: Auth.fromAuthentication(Provider.apiKey("BYTEPLUS_API_KEY"), "test"),
         }),
         "byteplus",
-        { id: "seedance-1-5", transport },
+        { id: "seedance-1-5", options },
       )
       const timedTranscription = bind(
         AssemblyAITranscription.api.with({
@@ -209,14 +247,14 @@ describe("HTTP transport timeouts", () => {
           auth: Auth.fromAuthentication(Provider.apiKey("ASSEMBLYAI_API_KEY", { prefix: "" }), "test"),
         }),
         "assemblyai",
-        { id: "universal-2", transport },
+        { id: "universal-2", options },
       )
       const timedSpeech = bind(OpenAISpeech.api.with(openaiConnection), "openai", {
         id: "gpt-4o-mini-tts",
-        transport,
+        options,
       })
       const audio = Media.bytes(Uint8Array.from([0x49, 0x44, 0x33, 1, 2, 3]), "audio/mpeg")
-      const image = bind(OpenAIImages.api.with(openaiConnection), "openai", { id: "gpt-image-2", transport })
+      const image = bind(OpenAIImages.api.with(openaiConnection), "openai", { id: "gpt-image-2", options })
       const chat = {
         model: LanguageModel.update(timedOpenAI.model("gpt-4.1-mini", { api: "chat-completions" }), {
           options: { http: { timeout } },
@@ -246,14 +284,14 @@ describe("HTTP transport timeouts", () => {
         "image.result": ai.image.result(image, "job"),
         "image.cancel": ai.image.cancel(image, "job"),
         "decision.generate": ai.decision.generate({
-          model: bind(OpenAIDecisions.api.with(openaiConnection), "openai", { id: "gpt-6-luna", transport }),
+          model: bind(OpenAIDecisions.api.with(openaiConnection), "openai", { id: "gpt-6-luna", options }),
           input: "hello",
           questions: [{ name: "greeting", type: "choice", instructions: "Greeting?", choices: [{ value: true }] }],
         }),
         "embedding.generate": ai.embedding.generate({
           model: bind(OpenAIEmbeddings.api.with(openaiConnection), "openai", {
             id: "text-embedding-3-small",
-            transport,
+            options,
           }),
           values: ["hello"],
         }),
@@ -278,7 +316,15 @@ describe("HTTP transport timeouts", () => {
         "transcription.result": ai.transcription.result(timedTranscription, "tr_1"),
         "transcription.cancel": ai.transcription.cancel(timedTranscription, "tr_1"),
       }
+      // Asset reads download with the asset's own options, not a model's.
       const local = [
+        "bytes",
+        "base64",
+        "dataUrl",
+        "chunks",
+        "materialize",
+        "file",
+        "write",
         "request",
         "collect",
         "canCompact",
@@ -317,7 +363,7 @@ describe("HTTP transport timeouts", () => {
         Realtime.connect({
           engine: Realtime.engines[1],
           model: "gpt-realtime",
-          apiKey: Redacted.make("test"),
+          apiKey: "test",
           transport: { type: "websocket" },
           timeout,
         }),
