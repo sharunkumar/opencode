@@ -21,3 +21,4 @@ if (process.versions.bun !== expectedBunVersion) {
 bun run lint:changed --committed
 bun run check
 make tests
+make build-single
