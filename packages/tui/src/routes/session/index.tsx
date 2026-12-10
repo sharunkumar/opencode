@@ -2930,7 +2930,7 @@ function ToolPart(props: { part: SessionMessageAssistantTool; messageID: string;
       <Match when={display() === "skill"}>
         <Skill {...toolprops} />
       </Match>
-      <Match when={display() === "show_image" || display() === "show_video"}>
+      <Match when={display() === "show_image" || display() === "show_video" || display() === "show_svg"}>
         <ShowFile {...toolprops} />
       </Match>
       <Match when={true}>

@@ -43,6 +43,7 @@ const toolDisplays = new Set([
   "skill",
   "show_image",
   "show_video",
+  "show_svg",
 ])
 
 export function toolDisplay(tool: string) {

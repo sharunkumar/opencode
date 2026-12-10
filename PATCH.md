@@ -194,7 +194,7 @@ The plugin `custom.tool.tabs` adds the `tabs` tool. It lists, opens, closes, and
 
 ## Show Files
 
-The plugin `custom.tool.show` adds `show_image` and `show_video` (namespace `show`: `tools.show.image(...)`, `tools.show.video(...)`). They show a file to the user as a preview that opens in the media viewer, and the model gets one line of text: the file is not read, so its bytes never enter context. The client reads `metadata.showMedia` (`uri`, `mime`, `name`, `kind`). Inside `execute`, a preview is drawn under the script's call rows like a `read` image. Files must be on the session's server or machine and pass the `read` permission.
+The plugin `custom.tool.show` adds `show_image`, `show_video`, and `show_svg` (namespace `show`: `tools.show.image(...)`, `tools.show.video(...)`, `tools.show.svg(...)`). `show_svg` accepts inline `svg` markup or a local `.svg` `path` and rasterizes it to PNG with `@resvg/resvg-wasm`. They show a file to the user as a preview that opens in the media viewer, and the model gets one line of text: the file is not read, so its bytes never enter context. The client reads `metadata.showMedia` (`uri`, `mime`, `name`, `kind`). Inside `execute`, a preview is drawn under the script's call rows like a `read` image. Files must be on the session's server or machine and pass the `read` permission.
 
 ## Revert Leaves Files Alone
 

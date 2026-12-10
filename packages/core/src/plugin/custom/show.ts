@@ -10,11 +10,22 @@ import { ChildProcess } from "effect/process"
 import { createHash } from "node:crypto"
 import { mkdir } from "node:fs/promises"
 import path from "path"
-import { pathToFileURL } from "url"
+import { fileURLToPath, pathToFileURL } from "url"
+import resvgWasm from "#resvg-wasm"
 import { FileAccess } from "../../file-access.js"
 import { Mime } from "../../mime.js"
 
 const MEDIA_HEAD_BYTES = 4096
+const MAX_SVG_BYTES = 5 * 1024 * 1024
+
+const SYSTEM_FONTS = [
+  { path: "/System/Library/Fonts/Helvetica.ttc", family: "Helvetica" },
+  { path: "/System/Library/Fonts/Supplemental/Arial.ttf", family: "Arial" },
+  { path: "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", family: "DejaVu Sans" },
+  { path: "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", family: "Liberation Sans" },
+  { path: "/usr/share/fonts/TTF/DejaVuSans.ttf", family: "DejaVu Sans" },
+  { path: "C:\\Windows\\Fonts\\arial.ttf", family: "Arial" },
+] as const
 
 const Input = (what: string) =>
   Schema.Struct({
@@ -23,6 +34,21 @@ const Input = (what: string) =>
       description: "Text shown with it. Defaults to the file's path.",
     }),
   })
+
+const SvgInput = Schema.Struct({
+  svg: Schema.optionalKey(Schema.String).annotate({
+    description: "Inline SVG markup to rasterize and show to the user. Pass either svg or path, not both.",
+  }),
+  path: Schema.optionalKey(Schema.String).annotate({
+    description: "SVG file on this server or machine to rasterize and show to the user. Pass either svg or path, not both.",
+  }),
+  caption: Schema.optionalKey(Schema.String).annotate({
+    description: "Text shown with it. Defaults to the file's path or 'SVG'.",
+  }),
+  width: Schema.optionalKey(Schema.Number.pipe(Schema.check(Schema.isGreaterThan(0)))).annotate({
+    description: "Optional output width in pixels. Preserves aspect ratio.",
+  }),
+})
 
 const Output = Schema.Struct({
   path: Schema.String,
@@ -43,6 +69,11 @@ const videoDescription = [
   "Only a file already on this server or machine can be shown.",
 ].join(" ")
 
+const svgDescription = [
+  "Render an SVG (inline markup or a local .svg file) to PNG and show it to the user in the conversation, as a preview they can open.",
+  "Pass either `svg` (inline `<svg>...</svg>`) or `path` (an existing .svg file).",
+].join(" ")
+
 const kinds = {
   image: { description: imageDescription, matches: (mime: string) => mime.startsWith("image/") },
   video: { description: videoDescription, matches: (mime: string) => mime.startsWith("video/") },
@@ -59,6 +90,39 @@ type Services = {
 type Probe = {
   readonly format?: { readonly format_name?: string }
   readonly streams?: ReadonlyArray<{ readonly codec_type?: string; readonly codec_name?: string }>
+}
+
+type ResvgRuntime = {
+  readonly Resvg: typeof import("@resvg/resvg-wasm").Resvg
+  readonly fontBuffers: ReadonlyArray<Uint8Array>
+  readonly defaultFontFamily?: string
+}
+
+let resvgRuntime: Promise<ResvgRuntime> | undefined
+
+async function loadResvg(): Promise<ResvgRuntime> {
+  if (!resvgWasm) throw new Error("resvg wasm is unavailable in this runtime")
+  const { initWasm, Resvg } = await import("@resvg/resvg-wasm")
+  const wasmFile = path.isAbsolute(resvgWasm) ? resvgWasm : fileURLToPath(new URL(resvgWasm, import.meta.url))
+  await initWasm(await Bun.file(wasmFile).arrayBuffer())
+  for (const candidate of SYSTEM_FONTS) {
+    const file = Bun.file(candidate.path)
+    if (await file.exists()) {
+      const bytes = await file.bytes().catch(() => undefined)
+      if (bytes && bytes.length > 0) {
+        return { Resvg, fontBuffers: [bytes], defaultFontFamily: candidate.family }
+      }
+    }
+  }
+  return { Resvg, fontBuffers: [] }
+}
+
+function getResvg() {
+  resvgRuntime ??= loadResvg().catch((error) => {
+    resvgRuntime = undefined
+    throw error
+  })
+  return resvgRuntime
 }
 
 /**
@@ -147,6 +211,51 @@ const transcode = Effect.fn("CustomShowPlugin.transcode")(function* (
   return output
 })
 
+const rasterizeSvg = Effect.fn("CustomShowPlugin.rasterizeSvg")(function* (
+  services: Services,
+  svg: string,
+  width: number | undefined,
+) {
+  const key = createHash("sha1")
+    .update(`svg|${width ?? ""}|${svg}`)
+    .digest("hex")
+  const directory = path.join(services.global.tmp, "show-media")
+  const output = path.join(directory, `${key}.png`)
+  const exists = yield* Effect.promise(() =>
+    Bun.file(output)
+      .stat()
+      .then((info) => info.size > 0)
+      .catch(() => false),
+  )
+  if (exists) return output
+  const png = yield* Effect.tryPromise({
+    try: async () => {
+      const runtime = await getResvg()
+      const options = {
+        ...(width !== undefined ? { fitTo: { mode: "width" as const, value: Math.round(width) } } : {}),
+        font: {
+          fontBuffers: [...runtime.fontBuffers],
+          ...(runtime.defaultFontFamily ? { defaultFontFamily: runtime.defaultFontFamily } : {}),
+        },
+      }
+      const instance = new runtime.Resvg(svg, options)
+      try {
+        return instance.render().asPng()
+      } finally {
+        instance.free()
+      }
+    },
+    catch: (error) =>
+      new ToolFailure({
+        message: "Unable to render SVG",
+        error,
+      }),
+  })
+  yield* Effect.promise(() => mkdir(directory, { recursive: true }))
+  yield* Effect.promise(() => Bun.write(output, png))
+  return output
+})
+
 /** Hands the client a path to preview; the model's tool result is a line of text, not the file. */
 const show =
   (kind: Kind, services: Services) => (input: { readonly path: string; readonly caption?: string }, context: Context) =>
@@ -177,6 +286,58 @@ const show =
       ),
     )
 
+const showSvg =
+  (services: Services) =>
+  (
+    input: {
+      readonly svg?: string
+      readonly path?: string
+      readonly caption?: string
+      readonly width?: number
+    },
+    context: Context,
+  ) =>
+    Effect.gen(function* () {
+      const hasInline = input.svg !== undefined
+      const hasPath = input.path !== undefined
+      if (hasInline === hasPath)
+        return yield* new ToolFailure({ message: "Provide either `svg` or `path`, not both" })
+
+      const loaded = hasPath
+        ? yield* Effect.gen(function* () {
+            const target = yield* services.access.authorizeRead(input.path!, context)
+            const read = yield* Effect.result(
+              target.environment.files.read(target.absolute, { offset: 0, length: MAX_SVG_BYTES + 1 }),
+            )
+            if (Result.isFailure(read)) return yield* new ToolFailure({ message: `Unable to read ${input.path}` })
+            if (read.success.bytes.length > MAX_SVG_BYTES)
+              return yield* new ToolFailure({ message: `${input.path} is too large to render as SVG` })
+            return {
+              markup: new TextDecoder().decode(read.success.bytes),
+              fallbackCaption: target.resource,
+            }
+          })
+        : {
+            markup: input.svg!,
+            fallbackCaption: "SVG",
+          }
+
+      if (!loaded.markup.includes("<svg"))
+        return yield* new ToolFailure({ message: "Input is not valid SVG markup" })
+
+      const caption = input.caption?.trim() ? input.caption.trim() : loaded.fallbackCaption
+      const output = yield* rasterizeSvg(services, loaded.markup, input.width)
+      return {
+        output: { path: output, mime: "image/png", caption },
+        content: [{ type: "text" as const, text: `Shown to the user: ${caption}` }],
+        metadata: { showMedia: { uri: pathToFileURL(output).href, mime: "image/png", name: caption, kind: "image" } },
+      }
+    }).pipe(
+      Effect.mapError((error) =>
+        error instanceof ToolFailure ? error : new ToolFailure({ message: "Unable to show SVG", error }),
+      ),
+    )
+
 export const Plugin = define({
   id: "custom.tool.show",
   effect: Effect.fn("CustomShowPlugin")(function* (ctx) {
@@ -201,6 +362,14 @@ export const Plugin = define({
             execute: show(kind, services),
           })
         }
+        editor.add({
+          name: "svg",
+          options: { namespace: "show" },
+          description: svgDescription,
+          input: SvgInput,
+          output: Output,
+          execute: showSvg(services),
+        })
       })
       .pipe(Effect.orDie)
   }),

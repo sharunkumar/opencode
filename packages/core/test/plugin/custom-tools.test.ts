@@ -169,6 +169,75 @@ describe("custom.tool.show", () => {
       ).toMatchObject({ status: "error" })
     }),
   )
+
+  it.live("rasterizes inline SVG and .svg files to PNG via show_svg", () =>
+    Effect.gen(function* () {
+      const registry = yield* Tool.Service
+      const plugins = yield* host
+      const root = yield* tmpdirScoped()
+      const markup =
+        '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="#336699"/><text x="40" y="25" font-size="14" fill="#fff" text-anchor="middle">OK</text></svg>'
+      const file = path.join(root.path, "badge.svg")
+      yield* Effect.promise(() => Bun.write(file, markup))
+      yield* CustomShowPlugin.Plugin.effect(plugins)
+
+      const inline = yield* executeTool(registry, {
+        sessionID: Session.ID.make("ses_show_svg_inline"),
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-show-svg-inline",
+          name: "show_svg",
+          input: { svg: markup, caption: "Inline Badge", width: 160 },
+        },
+      })
+      expect(inline.status).toBe("completed")
+      expect(inline.metadata).toMatchObject({
+        showMedia: { mime: "image/png", name: "Inline Badge", kind: "image" },
+      })
+      expect(inline.content).toEqual([{ type: "text", text: "Shown to the user: Inline Badge" }])
+      const renderedPath = (inline.output as { path?: string }).path!
+      const renderedBytes = yield* Effect.promise(() => Bun.file(renderedPath).bytes())
+      expect(Array.from(renderedBytes.slice(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+      const fromFile = yield* executeTool(registry, {
+        sessionID: Session.ID.make("ses_show_svg_file"),
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-show-svg-file",
+          name: "show_svg",
+          input: { path: file },
+        },
+      })
+      expect(fromFile.status).toBe("completed")
+      expect(fromFile.metadata).toMatchObject({
+        showMedia: { mime: "image/png", kind: "image" },
+      })
+
+      expect(
+        yield* executeTool(registry, {
+          sessionID: Session.ID.make("ses_show_svg_err"),
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-show-svg-empty", name: "show_svg", input: {} },
+        }),
+      ).toMatchObject({ status: "error" })
+      expect(
+        yield* executeTool(registry, {
+          sessionID: Session.ID.make("ses_show_svg_err"),
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-show-svg-both", name: "show_svg", input: { svg: markup, path: file } },
+        }),
+      ).toMatchObject({ status: "error" })
+      expect(
+        yield* executeTool(registry, {
+          sessionID: Session.ID.make("ses_show_svg_err"),
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-show-svg-bad", name: "show_svg", input: { svg: "not svg" } },
+        }),
+      ).toMatchObject({ status: "error" })
+    }),
+  )
 })
 
 describe("custom.tool.cancel-hints", () => {
