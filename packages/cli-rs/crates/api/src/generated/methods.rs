@@ -41,6 +41,8 @@ impl Client {
     endpoint!(" `POST /api/session/:sessionID/model` (`switchModel`)", session_switch_model, session_switch_model_call, empty, (), input: SessionSwitchModelInput);
     endpoint!(" `PATCH /api/session/:sessionID` (`update`)", session_update, session_update_call, empty, (), input: SessionUpdateInput);
     endpoint!(" `POST /api/session/:sessionID/move` (`move`)", session_move, session_move_call, empty, (), input: SessionMoveInput);
+    endpoint!(" `POST /api/session/:sessionID/root` (`root.add`)", session_root_add, session_root_add_call, data, SessionRootAddOutput, input: SessionRootAddInput);
+    endpoint!(" `DELETE /api/session/:sessionID/root` (`root.remove`)", session_root_remove, session_root_remove_call, data, SessionRootRemoveOutput, input: SessionRootRemoveInput);
     endpoint!(" `POST /api/session/:sessionID/prompt` (`prompt`)", session_prompt, session_prompt_call, data, SessionPromptOutput, input: SessionPromptInput);
     endpoint!(" `POST /api/session/:sessionID/command` (`command`)", session_command, session_command_call, empty, (), input: SessionCommandInput);
     endpoint!(" `POST /api/session/:sessionID/synthetic` (`synthetic`)", session_synthetic, session_synthetic_call, data, SessionSyntheticOutput, input: SessionSyntheticInput);
@@ -81,6 +83,7 @@ impl Client {
     endpoint!(" `GET /api/model/default` (`default`)", model_default, model_default_call, json, ModelDefaultOutput, input: ModelDefaultInput);
     endpoint!(" `POST /api/experimental/generate/text` (`text`)", experimental_generate_text, experimental_generate_text_call, data, ExperimentalGenerateTextOutput, input: ExperimentalGenerateTextInput);
     endpoint!(" `POST /api/experimental/generate/image` (`image`)", experimental_generate_image, experimental_generate_image_call, data, ExperimentalGenerateImageOutput, input: ExperimentalGenerateImageInput);
+    endpoint!(" `POST /api/experimental/generate/transcription` (`transcription`)", experimental_generate_transcription, experimental_generate_transcription_call, data, ExperimentalGenerateTranscriptionOutput, input: ExperimentalGenerateTranscriptionInput);
     endpoint!(" `POST /api/experimental/generate/video` (`video.create`)", experimental_generate_video_create, experimental_generate_video_create_call, data, ExperimentalGenerateVideoCreateOutput, input: ExperimentalGenerateVideoCreateInput);
     endpoint!(" `GET /api/experimental/generate/video/:id` (`video.get`)", experimental_generate_video_get, experimental_generate_video_get_call, data, ExperimentalGenerateVideoGetOutput, input: ExperimentalGenerateVideoGetInput);
     endpoint!(" `POST /api/experimental/generate/decisions` (`decisions`)", experimental_generate_decisions, experimental_generate_decisions_call, data, ExperimentalGenerateDecisionsOutput, input: ExperimentalGenerateDecisionsInput);
@@ -187,6 +190,7 @@ impl Client {
     endpoint!(" `POST /api/experimental/automation` (`automation.create`)", experimental_automation_create, experimental_automation_create_call, data, ExperimentalAutomationCreateOutput, input: ExperimentalAutomationCreateInput);
     endpoint!(" `GET /api/experimental/automation` (`automation.list`)", experimental_automation_list, experimental_automation_list_call, data, ExperimentalAutomationListOutput, input: ExperimentalAutomationListInput);
     endpoint!(" `GET /api/experimental/automation/:automationID` (`automation.get`)", experimental_automation_get, experimental_automation_get_call, data, ExperimentalAutomationGetOutput, input: ExperimentalAutomationGetInput);
+    endpoint!(" `PATCH /api/experimental/automation/:automationID` (`automation.update`)", experimental_automation_update, experimental_automation_update_call, data, ExperimentalAutomationUpdateOutput, input: ExperimentalAutomationUpdateInput);
     endpoint!(" `POST /api/experimental/automation/:automationID/pause` (`automation.pause`)", experimental_automation_pause, experimental_automation_pause_call, data, ExperimentalAutomationPauseOutput, input: ExperimentalAutomationPauseInput);
     endpoint!(" `POST /api/experimental/automation/:automationID/resume` (`automation.resume`)", experimental_automation_resume, experimental_automation_resume_call, data, ExperimentalAutomationResumeOutput, input: ExperimentalAutomationResumeInput);
     endpoint!(" `POST /api/experimental/automation/:automationID/run` (`automation.run`)", experimental_automation_run, experimental_automation_run_call, data, ExperimentalAutomationRunOutput, input: ExperimentalAutomationRunInput);

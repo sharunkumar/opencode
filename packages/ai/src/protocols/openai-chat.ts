@@ -6,11 +6,8 @@ import { HttpTransport } from "../route/transport/http.js"
 import { Protocol } from "../route/protocol.js"
 import {
   AIError,
-  AIErrorReason,
-  InvalidProviderOutputError,
   StreamEvent,
-  ProviderInternalError,
-  UnknownProviderError,
+  withContext,
   Usage,
   type FinishDetails,
   type AssistantMessage,
@@ -23,6 +20,7 @@ import {
   type ToolMessage,
   type UserMessage,
 } from "../schema/index.js"
+import { reportedCode } from "../utils/provider-codes.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { type JsonObject, optionalNull, ProviderShared } from "./shared.js"
 import { explicitCache, placesMarkers, requestTTL } from "../cache-policy.js"
@@ -789,6 +787,14 @@ const detectZaiToolStream = (provider: string, baseURL: string | undefined, mode
   return true
 }
 
+/** The typed OpenAI options: `lowerOptions` maps some, and drops Responses-only ones like `reasoningSummary` and `include`. */
+export const nativeKeys = [
+  ...Object.keys(OpenResponsesOptions.Options.fields),
+  "contextManagement",
+  "reasoningMode",
+  "reasoningContext",
+]
+
 const lowerOptions = (request: LLMRequest, supportsStore: boolean, hasActiveTools: boolean) => {
   const options = OpenResponsesOptions.resolve(request)
   // OpenAI rejects `parallel_tool_calls` unless tools are present.
@@ -877,16 +883,20 @@ const mapFinishReason = Effect.fnUntraced(function* (event: OpenAIChatEvent, rea
   switch (reason) {
     case "error":
       return yield* new AIError({
-        reason: new UnknownProviderError({
+        reason: new AIError.Provider({
           message: "Provider reported an error (finish_reason: error)",
           body: ProviderShared.encodeJson(event),
+          code: reportedCode(ProviderShared.encodeJson(event), undefined),
+          problem: "unknown",
         }),
       })
     case "network_error":
       return yield* new AIError({
-        reason: new ProviderInternalError({
+        reason: new AIError.Provider({
           message: "Provider reported a network error (finish_reason: network_error)",
           body: ProviderShared.encodeJson(event),
+          code: reportedCode(ProviderShared.encodeJson(event), undefined),
+          problem: "internal",
         }),
       })
     case "stop":
@@ -965,12 +975,14 @@ const reasoningDelta = (
   configuredField?: string,
 ) => {
   if (!delta) return undefined
-  const fields = new Set([configuredField, "reasoning_content", "reasoning", "reasoning_text"])
-  for (const field of fields) {
-    if (field === undefined) continue
-    const text = delta[field]
-    if (typeof text === "string" && text.length > 0) return { field, text }
-  }
+  if (configuredField !== undefined && typeof delta[configuredField] === "string" && delta[configuredField].length > 0)
+    return { field: configuredField, text: delta[configuredField] }
+  if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0)
+    return { field: "reasoning_content", text: delta.reasoning_content }
+  if (typeof delta.reasoning === "string" && delta.reasoning.length > 0)
+    return { field: "reasoning", text: delta.reasoning }
+  if (typeof delta.reasoning_text === "string" && delta.reasoning_text.length > 0)
+    return { field: "reasoning_text", text: delta.reasoning_text }
   return undefined
 }
 
@@ -1203,10 +1215,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
       )
       if (ToolStream.isError(result))
         return yield* new AIError({
-          reason: AIErrorReason.make({
-            ...result.reason,
-            message: result.message,
-            cause: result.reason.cause,
+          reason: withContext(result.reason, {
             body: ProviderShared.encodeJson(event),
           }),
         })
@@ -1268,10 +1277,9 @@ const finishTools = Effect.fnUntraced(function* (
 export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
   if (state.finish === undefined && state.requireFinishReason)
     return yield* new AIError({
-      reason: new InvalidProviderOutputError({
+      reason: new AIError.Provider({
         message: "OpenAI Chat stream ended without finish_reason",
-        classification: "incomplete-stream",
-        route: ADAPTER,
+        problem: "incomplete-stream",
       }),
     })
   const events: StreamEvent[] = []
@@ -1321,6 +1329,7 @@ export const protocol = Protocol.make({
   body: {
     from: fromRequest,
   },
+  nativeKeys,
   stream: {
     event: OpenAIChatStreamEvent,
     initial: (request) => ({
