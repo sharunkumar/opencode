@@ -55,9 +55,10 @@ export type ShowMedia = {
   mime: string
   name: string
   kind: "image" | "video"
+  svg?: string
 }
 
-/** A `show.image` or `show.video` result: a preview path the client opens, never model content. */
+/** A `show.image`, `show.video`, or `show.svg` result: a preview path the client opens, never model content. */
 export function parseShowMedia(value: unknown): ShowMedia | undefined {
   if (!isRecord(value)) return
   const item = value
@@ -67,7 +68,8 @@ export function parseShowMedia(value: unknown): ShowMedia | undefined {
   const kind = item.kind
   if (typeof uri !== "string" || typeof mime !== "string" || typeof name !== "string") return
   if (kind !== "image" && kind !== "video") return
-  return { uri, mime, name, kind }
+  const svg = typeof item.svg === "string" ? item.svg : undefined
+  return svg ? { uri, mime, name, kind, svg } : { uri, mime, name, kind }
 }
 
 /** A script that ran more shells than this shows them as one group, expanded on click. */

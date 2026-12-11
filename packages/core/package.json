@@ -66,12 +66,7 @@
       "node": "./src/image/photon-wasm.node.ts",
       "default": "./src/image/photon-wasm.bun.ts"
     },
-    "#resvg-wasm": {
-      "workerd": "./src/plugin/custom/resvg-wasm.workerd.ts",
-      "bun": "./src/plugin/custom/resvg-wasm.bun.ts",
-      "node": "./src/plugin/custom/resvg-wasm.node.ts",
-      "default": "./src/plugin/custom/resvg-wasm.bun.ts"
-    },
+
     "#client-tls": {
       "workerd": "./src/effect/client-tls/client-tls.workerd.ts",
       "bun": "./src/effect/client-tls/client-tls.bun.ts",
@@ -120,6 +115,14 @@
     "@parcel/watcher-linux-x64-musl": "2.5.1",
     "@parcel/watcher-win32-arm64": "2.5.1",
     "@parcel/watcher-win32-x64": "2.5.1",
+    "@resvg/resvg-js-darwin-arm64": "2.6.2",
+    "@resvg/resvg-js-darwin-x64": "2.6.2",
+    "@resvg/resvg-js-linux-arm64-gnu": "2.6.2",
+    "@resvg/resvg-js-linux-arm64-musl": "2.6.2",
+    "@resvg/resvg-js-linux-x64-gnu": "2.6.2",
+    "@resvg/resvg-js-linux-x64-musl": "2.6.2",
+    "@resvg/resvg-js-win32-arm64-msvc": "2.6.2",
+    "@resvg/resvg-js-win32-x64-msvc": "2.6.2",
     "@tsconfig/bun": "catalog:",
     "@types/bun": "catalog:",
     "@types/node": "catalog:",
@@ -148,7 +151,7 @@
     "@opencode/schema": "workspace:*",
     "@opencode/util": "workspace:*",
     "@parcel/watcher": "2.5.1",
-    "@resvg/resvg-wasm": "2.6.2",
+    "@resvg/resvg-js": "2.6.2",
     "@silvia-odwyer/photon-node": "0.3.4",
     "@standard-schema/spec": "catalog:",
     "bun-pty": "0.4.11",

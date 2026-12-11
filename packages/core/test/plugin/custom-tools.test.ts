@@ -7,6 +7,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { CustomCancelHintsPlugin } from "@opencode/core/plugin/custom/cancel-hints"
 import { CustomDisableSessionMovePlugin } from "@opencode/core/plugin/custom/disable-session-move"
 import { CustomShowPlugin } from "@opencode/core/plugin/custom/show"
+import { Svg } from "@opencode/core/plugin/custom/svg"
 import { CustomSessionRootsPlugin } from "@opencode/core/plugin/custom/session-roots"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
@@ -195,6 +196,9 @@ describe("custom.tool.show", () => {
       expect(inline.metadata).toMatchObject({
         showMedia: { mime: "image/png", name: "Inline Badge", kind: "image" },
       })
+      const inlineSvgUri = String((inline.metadata as { showMedia?: { svg?: string } }).showMedia?.svg)
+      expect(inlineSvgUri.startsWith("file://")).toBe(true)
+      expect(inlineSvgUri.endsWith(".svg")).toBe(true)
       expect(inline.content).toEqual([{ type: "text", text: "Shown to the user: Inline Badge" }])
       const renderedPath = (inline.output as { path?: string }).path!
       const renderedBytes = yield* Effect.promise(() => Bun.file(renderedPath).bytes())
@@ -212,8 +216,17 @@ describe("custom.tool.show", () => {
       })
       expect(fromFile.status).toBe("completed")
       expect(fromFile.metadata).toMatchObject({
-        showMedia: { mime: "image/png", kind: "image" },
+        showMedia: { mime: "image/png", kind: "image", svg: pathToFileURL(file).href },
       })
+
+      const croppedPng = yield* Effect.promise(() =>
+        Svg.rasterize(markup, {
+          width: 320,
+          crop: { left: 20, top: 10, width: 40, height: 20 },
+          source: { width: 80, height: 40 },
+        }),
+      )
+      expect(Array.from(croppedPng.slice(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
       expect(
         yield* executeTool(registry, {

@@ -18,7 +18,9 @@ import { useTheme } from "../../context/theme"
 import { useDialog } from "../../ui/dialog"
 import { usePathActions } from "../../ui/working-directory-actions"
 import { Locale } from "../../util/locale"
+import { Svg } from "@opencode/core/plugin/custom/svg"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { isPlayableVideo, mediaName, mediaPath, type MediaItem } from "./model"
 import { Control, createTransport, TransportControls } from "./seek-bar"
 import { createImageSource, createVideoFile } from "./source"
@@ -394,18 +396,89 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
 
   function ImageStage(stageProps: { item: MediaItem }) {
     const source = createImageSource(() => stageProps.item)
+    const [svgText, setSvgText] = createSignal<string>()
+    const [crisp, setCrisp] = createSignal<{ key: string; bytes: Uint8Array }>()
+
     createEffect(() => {
       if (source.failed()) setError(["Couldn't load this image"])
     })
+
+    createEffect(
+      on(
+        () => stageProps.item.svg,
+        (uri) => {
+          setSvgText(undefined)
+          setCrisp(undefined)
+          if (!localServer || !uri || !uri.startsWith("file:")) return
+          let active = true
+          onCleanup(() => (active = false))
+          Bun.file(fileURLToPath(uri))
+            .text()
+            .then((text) => active && setSvgText(text))
+            .catch(() => {})
+        },
+      ),
+    )
+
+    const vectorTarget = createMemo(() => {
+      const markup = svgText()
+      const currentLayout = layout()
+      const base = image()
+      if (!markup || !currentLayout || !base || currentLayout.view.zoom <= 1) return undefined
+      const width = Math.min(2400, Math.max(640, Math.round(currentLayout.rect.width * media.cellPixels())))
+      if (currentLayout.crop.width >= width) return undefined
+      const crop = currentLayout.crop
+      return {
+        key: `${crop.left},${crop.top},${crop.width},${crop.height}@${width}`,
+        markup,
+        crop,
+        source: base,
+        width,
+      }
+    })
+
+    createEffect(
+      on(vectorTarget, (target) => {
+        if (!target) {
+          setCrisp(undefined)
+          return
+        }
+        if (crisp()?.key === target.key) return
+        let active = true
+        const timer = renderer.clock.setTimeout(() => {
+          Svg.rasterize(target.markup, {
+            width: target.width,
+            crop: target.crop,
+            source: target.source,
+          }).then(
+            (bytes) => active && setCrisp({ key: target.key, bytes }),
+            () => {},
+          )
+        }, 60)
+        onCleanup(() => {
+          active = false
+          renderer.clock.clearTimeout(timer)
+        })
+      }),
+    )
+
+    const activeCrisp = createMemo(() => {
+      const rendered = crisp()
+      const target = vectorTarget()
+      return rendered && target && rendered.key === target.key ? rendered.bytes : undefined
+    })
+
     return (
       <image
-        source={source.source()}
+        source={activeCrisp() ?? source.source()}
         fit="fit"
-        crop={layout()?.crop}
+        crop={activeCrisp() ? undefined : layout()?.crop}
         protocol="auto"
         width="100%"
         height="100%"
-        onLoad={(loaded) => setImage({ width: loaded.width, height: loaded.height })}
+        onLoad={(loaded) => {
+          if (!activeCrisp() && !image()) setImage({ width: loaded.width, height: loaded.height })
+        }}
         onError={source.onError}
       />
     )

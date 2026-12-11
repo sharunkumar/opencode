@@ -196,6 +196,16 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
       }))
     },
   }
+  const resvgPackage = `@resvg/resvg-js-${item.os}-${item.arch}${item.os === "linux" ? `-${item.abi === "musl" ? "musl" : "gnu"}` : item.os === "win32" ? "-msvc" : ""}`
+  const resvgBindingPlugin: BunPlugin = {
+    name: "resvg-binding",
+    setup(build) {
+      build.onLoad({ filter: /plugin[/\\]custom[/\\]resvg-binding\.ts$/ }, () => ({
+        contents: `export default async () => require(${JSON.stringify(resvgPackage)})`,
+        loader: "js",
+      }))
+    },
+  }
   const target = targetName(item)
   const name = target.replace(binary, "cli")
   const executablePath = await compileExecutable(item)
@@ -208,6 +218,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
       solidPlugin,
       parcelWatcherPlugin,
       irohBindingPlugin,
+      resvgBindingPlugin,
       opencodePtyPlugin,
       ripgrepPlugin,
       pluginRuntimePlugin,

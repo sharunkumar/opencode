@@ -48,6 +48,21 @@ describe("parseShowMedia", () => {
       name: "Pair 1",
       kind: "image",
     })
+    expect(
+      parseShowMedia({
+        uri: "file:///tmp/a.png",
+        mime: "image/png",
+        name: "Chart",
+        kind: "image",
+        svg: "file:///tmp/a.svg",
+      }),
+    ).toEqual({
+      uri: "file:///tmp/a.png",
+      mime: "image/png",
+      name: "Chart",
+      kind: "image",
+      svg: "file:///tmp/a.svg",
+    })
     expect(parseShowMedia({ uri: "file:///tmp/a.mp4", mime: "video/mp4", name: "clip", kind: "video" })).toMatchObject({
       kind: "video",
     })

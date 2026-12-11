@@ -17,6 +17,8 @@ export type MediaItem = Readonly<{
   source?: string
   /** The Location a `file://` uri lies in, so a remote server can still read it. */
   location?: LocationRef
+  /** Optional `file://` URL to the source `.svg` so the viewer can re-rasterize the cropped viewBox when zoomed. */
+  svg?: string
 }>
 
 export const MEDIA_EXTENSIONS: Record<string, string> = {

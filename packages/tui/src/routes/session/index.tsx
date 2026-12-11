@@ -2952,6 +2952,7 @@ const showMediaItem = (shown: ShowMedia): MediaItem => ({
   mime: shown.mime,
   uri: shown.uri,
   name: shown.name,
+  ...(shown.svg ? { svg: shown.svg } : {}),
 })
 
 // Files the user is meant to look at. Their bytes stay out of the model, so the strip draws the previews itself.
