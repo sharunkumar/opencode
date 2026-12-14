@@ -37,9 +37,7 @@ export const noticeID = (runID: string) => SessionMessage.ID.make(`msg_${runID.r
 
 // How long a call waited before its script moved to the background, as its receipt says it.
 const waited = (timeout: number) =>
-  timeout % 60_000 === 0
-    ? `${timeout / 60_000} minute${timeout === 60_000 ? "" : "s"}`
-    : `${timeout / 1000} seconds`
+  timeout % 60_000 === 0 ? `${timeout / 60_000} minute${timeout === 60_000 ? "" : "s"}` : `${timeout / 1000} seconds`
 type Execute = (context: Tool.Context) => Effect.Effect<Tool.NormalizedResult, Tool.Error>
 /** The execute call's own `timeout` and `background` inputs, which only exist with `full_codemode`. */
 export type Options = { readonly timeout?: number; readonly background?: boolean }
@@ -57,6 +55,21 @@ const truncate = Effect.fnUntraced(function* (output: ToolOutput.Interface, text
   const bounded = yield* output.truncate({ content: [{ type: "text", text }] })
   return textOf(bounded.content)
 })
+
+// A result's files cannot reach the model as text, so each is saved and named in the output, where every later
+// reader of it (a notice, or `wait` returning the result inline) passes the paths on.
+const saveFiles = (output: ToolOutput.Interface, content: ReadonlyArray<Tool.Content>) =>
+  Effect.forEach(
+    content.filter((part) => part.type === "file"),
+    (file) => {
+      const prefix = `data:${file.mime};base64,`
+      if (!file.uri.startsWith(prefix)) return Effect.succeed(file.uri)
+      const ext = extension(file.mime)
+      return output
+        .save(Buffer.from(file.uri.slice(prefix.length), "base64"), ext ? `.${ext}` : "")
+        .pipe(Effect.catchDefect(() => Effect.succeed(`Could not save ${file.mime} attachment.`)))
+    },
+  )
 
 // Runs an execute call and turns its exit into the job's output, bounding what the step itself would.
 const finish = (
@@ -93,8 +106,10 @@ const finish = (
       }
       const text = Exit.isFailure(bounded) ? Cause.pretty(bounded.cause) : textOf(bounded.value.content)
       const body = single ? text : yield* truncate(output, text)
-      if (Exit.isFailure(exit) || exit.value.metadata?.error === true) return yield* Effect.fail(new Error(body))
-      return body
+      const paths = Exit.isSuccess(bounded) ? yield* saveFiles(output, bounded.value.content) : []
+      const reported = paths.length === 0 ? body : `${body}\n${paths.join("\n")}`
+      if (Exit.isFailure(exit) || exit.value.metadata?.error === true) return yield* Effect.fail(new Error(reported))
+      return reported
     }),
   )
 
@@ -121,7 +136,6 @@ const deliver = (input: {
   readonly id: string
   readonly jobs: Job.Interface
   readonly synthetic: Session.Interface["synthetic"]
-  readonly output: ToolOutput.Interface
   readonly sessionID: SessionSchema.ID
   readonly notificationID: SessionMessage.ID
   readonly worker: boolean
@@ -131,7 +145,6 @@ const deliver = (input: {
    * from one waiting for this notice.
    */
   readonly closed: Effect.Effect<boolean>
-  readonly result: Deferred.Deferred<Tool.NormalizedResult, Tool.Error>
   readonly scope: Scope.Scope
   readonly repl?: CodeModeRepl.Interface
 }) => {
@@ -147,27 +160,12 @@ const deliver = (input: {
     // none; a caller cancel is reported here like any other outcome, while a teardown cancel stays silent so it does
     // not wake the session it interrupted.
     if (!info || (info.status === "cancelled" && !(yield* input.jobs.isCancelled(input.id)))) return
-    const closed = yield* input.closed
-    if (CodeModeAgents.isStopping(input.sessionID) || closed) {
+    // Teardown or `wait` already returning this result inline skips the notice.
+    if (CodeModeAgents.isStopping(input.sessionID) || (yield* input.closed) || !(yield* input.jobs.deliver(input.id))) {
       yield* input.jobs.completeBackground(input.notificationID)
       return
     }
-    // Synthetic messages carry text. Keep the script's file results accessible without putting base64 in its inbox.
-    const exit = yield* Deferred.await(input.result).pipe(Effect.exit)
-    const files = Exit.isSuccess(exit) ? exit.value.content.filter((part) => part.type === "file") : []
-    const paths = yield* Effect.forEach(files, (file) => {
-      const prefix = `data:${file.mime};base64,`
-      if (!file.uri.startsWith(prefix)) return Effect.succeed(file.uri)
-      const ext = extension(file.mime)
-      return input.output
-        .save(Buffer.from(file.uri.slice(prefix.length), "base64"), ext ? `.${ext}` : "")
-        .pipe(Effect.catchDefect(() => Effect.succeed(`Could not save ${file.mime} attachment.`)))
-    })
-    const message = notice(
-      paths.length
-        ? { ...info, output: yield* truncate(input.output, [info.output ?? info.error, ...paths].join("\n")) }
-        : info,
-    )
+    const message = notice(info)
     yield* input
       .synthetic({
         id: input.notificationID,
@@ -228,12 +226,10 @@ export const resume = Effect.fnUntraced(function* (input: {
     id: input.background.id,
     jobs: input.jobs,
     synthetic: input.notices.synthetic,
-    output: input.output,
     sessionID: input.sessionID,
     notificationID: input.background.notificationID,
     worker: input.worker,
     closed: input.closed,
-    result,
     scope: input.scope,
     repl: input.repl,
   })
@@ -311,20 +307,21 @@ export const make = Effect.fnUntraced(function* (
           id,
           jobs,
           synthetic,
-          output,
           sessionID,
           notificationID: job.notificationID,
           worker,
           closed: Effect.sync(() => worker && !CodeModeAgents.isOpenWorker(sessionID)),
-          result,
           scope,
           repl,
         })
-        const text = options?.background
-          ? `Script ${id} started in the background. Its result will arrive as a <background-result> message, even after you end your turn.`
+        const status = options?.background
+          ? `Script ${id} started in the background.`
           : options?.timeout === undefined
             ? backgrounded(id)
-            : `Script ${id} is still running after ${waited(options.timeout)} and moved to the background. Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`
+            : `Script ${id} is still running after ${waited(options.timeout)} and moved to the background.`
+        const text = (yield* flags.enabled("codemode_wait"))
+          ? `${status} Do other work meanwhile, or call \`wait\` when you have nothing else to do; don't poll, sleep, or run it again.`
+          : `${status} You'll be notified when it finishes. Don't poll, sleep, or run it again.`
         return {
           content: [{ type: "text" as const, text }],
           output: { output: text, toolCalls: [], files: [] },

@@ -11,6 +11,7 @@ import { LocationProvider } from "../../src/context/location"
 import { RouteProvider, useRoute } from "../../src/context/route"
 import { TuiAppProvider } from "../../src/context/runtime"
 import { SessionTabsProvider, useSessionTabs } from "../../src/context/session-tabs"
+import { SessionTerminalsProvider, useSessionTerminals } from "../../src/context/session-terminals"
 import { NEW_SESSION_TAB_TITLE } from "../../src/context/session-tabs-model"
 import { StorageProvider, useStorage } from "../../src/context/storage"
 import { createApi, createEventStream, createFetch, directory, json } from "../fixture/tui-client"
@@ -25,6 +26,8 @@ async function renderSessionTabs(
   initialSessionID: string,
   options?: {
     state?: string
+    serverKey?: string
+    scope?: "global" | "cwd"
     title?: string
     home?: boolean
     persisted?: string[]
@@ -70,6 +73,7 @@ async function renderSessionTabs(
     Object.entries(options?.sessionTimes ?? {}).map(([sessionID, time]) => [sessionID, { ...time }]),
   )
   const calls = createFetch(async (url, request) => {
+    if (url.pathname === "/api/experimental/session/shared/terminal") return json({ data: [{ id: "pty-1" }] })
     if (url.pathname === "/api/location") {
       const requested = url.searchParams.get("location[directory]") ?? directory
       locations.push(requested)
@@ -126,6 +130,7 @@ async function renderSessionTabs(
     }
   }
   let tabs!: ReturnType<typeof useSessionTabs>
+  let terminals!: ReturnType<typeof useSessionTerminals>
   let route!: ReturnType<typeof useRoute>
   let client!: ReturnType<typeof useClient>
   let data!: ReturnType<typeof useData>
@@ -135,6 +140,7 @@ async function renderSessionTabs(
     tabs: {
       mode: options?.tabsEnabled === false ? ("off" as const) : ("on" as const),
       layout: options?.layout,
+    scope: options?.scope,
     },
     experimental: options?.experimental,
     session: { new_location: options?.newLocation ?? "launch" },
@@ -142,6 +148,7 @@ async function renderSessionTabs(
 
   function Probe() {
     tabs = useSessionTabs()
+    terminals = useSessionTerminals()
     route = useRoute()
     client = useClient()
     data = useData()
@@ -154,7 +161,7 @@ async function renderSessionTabs(
     () => (
       <TestTuiContexts paths={{ state }}>
         <TuiAppProvider value={{ name: "test", version: "test", channel: "test" }}>
-          <StorageProvider>
+          <StorageProvider serverKey={options?.serverKey}>
             <ConfigProvider
               config={createTuiResolvedConfig(configuration)}
               service={{
@@ -173,7 +180,9 @@ async function renderSessionTabs(
                   <DataProvider directory={options?.launchDirectory ?? directory}>
                     <LocationProvider>
                       <SessionTabsProvider>
-                        <Probe />
+                        <SessionTerminalsProvider>
+                          <Probe />
+                        </SessionTerminalsProvider>
                       </SessionTabsProvider>
                     </LocationProvider>
                   </DataProvider>
@@ -190,6 +199,7 @@ async function renderSessionTabs(
   await wait(() => client.connection.status() === "connected")
   return {
     tabs,
+    terminals,
     route,
     data,
     sessions,
@@ -231,6 +241,47 @@ function admitted(sessionID: string, inboxID: string): OpenCodeEvent {
     },
   }
 }
+
+test.each(["global", "cwd"] as const)("isolates %s tab layouts between servers", async (scope) => {
+  await using tmp = await tmpdir()
+  const open = async (session: string, serverKey?: string, home = false) => {
+    const setup = await renderSessionTabs(session, { state: tmp.path, scope, serverKey, home })
+    try {
+      await wait(() => setup.tabs.tabs().some((tab) => tab.sessionID === session))
+      await setup.flush()
+      return setup.tabs.tabs().map((tab) => tab.sessionID)
+    } finally {
+      await setup.destroy()
+    }
+  }
+
+  expect(await open("local")).toEqual(["local"])
+  expect(await open("remote", "first")).toEqual(["remote"])
+  expect(await open("other", "second")).toEqual(["other"])
+  // Reopen on Home so only the persisted layout can supply these tabs.
+  expect(await open("remote", "first", true)).toEqual(["remote"])
+  expect(await open("local", undefined, true)).toEqual(["local"])
+})
+
+test("a selected terminal stays on its server even when both servers use the same IDs", async () => {
+  await using tmp = await tmpdir()
+  const local = await renderSessionTabs("shared", { state: tmp.path })
+  try {
+    await local.terminals.refresh("shared")
+    await local.terminals.selectTerminal("shared", "pty-1")
+    expect(local.terminals.get("shared").selectedTerminalID).toBe("pty-1")
+
+    const remote = await renderSessionTabs("shared", { state: tmp.path, serverKey: "remote" })
+    try {
+      await remote.terminals.refresh("shared")
+      expect(remote.terminals.get("shared").selectedTerminalID).toBeNull()
+    } finally {
+      await remote.destroy()
+    }
+  } finally {
+    await local.destroy()
+  }
+})
 
 test("loads persisted tab metadata concurrently on connect", async () => {
   let release!: () => void

@@ -52,7 +52,7 @@ jobs:
         run: echo "version=$(date -u +%Y.%-m.%-d)-${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
 
       - name: Build binaries
-        run: bun run --cwd packages/cli build
+        run: bun run --cwd packages/cli build --skip-web-ui
         env:
           OPENCODE_VERSION: ${{ steps.version.outputs.version }}
           OPENCODE_RELEASE: "1"

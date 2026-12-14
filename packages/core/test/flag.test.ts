@@ -30,13 +30,14 @@ const document = (experimental?: ConstructorParameters<typeof ConfigExperimental
     info: new Info(experimental === undefined ? {} : { experimental: new ConfigExperimental.Info(experimental) }),
   })
 
-// todo, env_secrets, model_speeds and home_memory are opt-in only, so build defaults and both wildcards leave them off.
+// Build defaults and both wildcards leave opt-in flags off.
 const every = (
   state: Flag.State,
   local: Flag.State = { enabled: false, source: "default" },
 ): Record<Flag.Key, Flag.State> => ({
   ...Record.map(ConfigFlag.registry, () => state),
   todo: { enabled: false, source: "default" },
+  codemode_wait: { enabled: false, source: "default" },
   env_secrets: { enabled: false, source: "default" },
   model_speeds: { enabled: false, source: "default" },
   home_memory: { enabled: false, source: "default" },
@@ -55,7 +56,7 @@ describe("Flag.resolve", () => {
     )
   })
 
-  test.each(["todo", "env_secrets", "model_speeds", "home_memory"] as const)(
+  test.each(["todo", "codemode_wait", "env_secrets", "model_speeds", "home_memory"] as const)(
     "%s is opt-in only: on only when named in OPENCODE_FLAGS or experimental.%s",
     (key) => {
       expect(Flag.resolve({ entries: [], channel: "dev", overrides: "all" })[key]).toEqual({
