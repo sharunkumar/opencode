@@ -4,6 +4,10 @@
 
 The plugin `custom.skills.auto-load` adds named local skills to the system prompts of main sessions. It removes those skills from `available_skills`. It reads inline `skill.content` only, so lazy MCP skills are not supported. Configure it with `{ "plugins": [{ "package": "custom.skills.auto-load", "options": { "skills": ["a", "b"] } }] }`.
 
+## Home Memory Off By Default
+
+The flag `home_memory` is opt-in only in this fork. The personal workspace reference and the daily maintenance session stay off in every build, including local and dev. Opt in with `OPENCODE_FLAGS=home_memory` or `experimental.home_memory: true`.
+
 ## Builtin Plugin Options
 
 A `plugins` config entry enables a builtin plugin when its `package` is the plugin id. The entry passes `options` to the plugin. Wildcard entries (`custom.*`) pass no options.
