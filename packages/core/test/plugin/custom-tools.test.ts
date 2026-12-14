@@ -251,6 +251,80 @@ describe("custom.tool.show", () => {
       ).toMatchObject({ status: "error" })
     }),
   )
+
+  it.live("resolves nested groups via show_group with default layouts", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const before = path.join(dir.path, "before.png")
+      const after = path.join(dir.path, "after.png")
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
+      yield* Effect.promise(() => Promise.all([Bun.write(before, png), Bun.write(after, png)]))
+
+      const registry = yield* Tool.Service
+      const plugins = yield* host
+      yield* CustomShowPlugin.Plugin.effect(plugins)
+      const result = yield* executeTool(registry, {
+        sessionID: Session.ID.make("ses_show_group"),
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-show-group",
+          name: "show_group",
+          input: {
+            title: "Visual diff",
+            items: [
+              {
+                kind: "group",
+                title: "fre-01",
+                items: [
+                  { kind: "image", path: before, caption: "BEFORE" },
+                  { kind: "image", path: after, caption: "AFTER" },
+                ],
+              },
+              {
+                kind: "svg",
+                svg: '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="red"/></svg>',
+                caption: "Delta",
+              },
+            ],
+          },
+        },
+      })
+      expect(result).toMatchObject({
+        status: "completed",
+        output: { count: 3, title: "Visual diff" },
+        content: [{ type: "text", text: "Shown group to the user: Visual diff (3 items)" }],
+        metadata: {
+          showGroup: {
+            title: "Visual diff",
+            layout: "column",
+            items: [
+              {
+                kind: "group",
+                group: {
+                  title: "fre-01",
+                  layout: "row",
+                  items: [
+                    { kind: "media", media: { mime: "image/png", name: "BEFORE", kind: "image" } },
+                    { kind: "media", media: { mime: "image/png", name: "AFTER", kind: "image" } },
+                  ],
+                },
+              },
+              {
+                kind: "media",
+                media: {
+                  mime: "image/png",
+                  name: "Delta",
+                  kind: "image",
+                  svg: expect.stringMatching(/^file:.*\.svg$/),
+                },
+              },
+            ],
+          },
+        },
+      })
+    }),
+  )
 })
 
 describe("custom.tool.cancel-hints", () => {

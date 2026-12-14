@@ -3,7 +3,9 @@ import {
   canonicalToolName,
   executeCalls,
   finiteNumber,
+  flattenShowGroup,
   groupShellCalls,
+  parseShowGroup,
   parseShowMedia,
   primitiveInputSummary,
   toolDisplayMetadata,
@@ -130,5 +132,44 @@ describe("toolDisplayMetadata", () => {
     expect(toolDisplayMetadata({ status: "completed", metadata: null })).toEqual({})
     expect(toolDisplayMetadata({ status: "completed", metadata: [] })).toEqual({})
     expect(toolDisplayMetadata(undefined)).toEqual({})
+  })
+})
+
+describe("parseShowGroup", () => {
+  const media = (name: string) => ({
+    uri: `file:///tmp/${name}.png`,
+    mime: "image/png",
+    name,
+    kind: "image" as const,
+  })
+
+  test("parses nested groups and flattens media in document order", () => {
+    const parsed = parseShowGroup({
+      title: "Visual diff",
+      layout: "column",
+      items: [
+        {
+          kind: "group",
+          group: {
+            title: "Pair 1",
+            layout: "row",
+            items: [
+              { kind: "media", media: media("before-1") },
+              { kind: "media", media: media("after-1") },
+            ],
+          },
+        },
+        { kind: "media", media: media("summary") },
+      ],
+    })
+    expect(parsed?.title).toBe("Visual diff")
+    expect(parsed?.layout).toBe("column")
+    expect(parsed ? flattenShowGroup(parsed).map((m) => m.name) : []).toEqual(["before-1", "after-1", "summary"])
+  })
+
+  test("ignores invalid or empty groups", () => {
+    expect(parseShowGroup(null)).toBeUndefined()
+    expect(parseShowGroup({ layout: "grid", items: [] })).toBeUndefined()
+    expect(parseShowGroup({ layout: "row", items: [] })).toBeUndefined()
   })
 })

@@ -44,6 +44,7 @@ const toolDisplays = new Set([
   "show_image",
   "show_video",
   "show_svg",
+  "show_group",
 ])
 
 export function toolDisplay(tool: string) {

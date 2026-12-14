@@ -72,6 +72,47 @@ export function parseShowMedia(value: unknown): ShowMedia | undefined {
   return svg ? { uri, mime, name, kind, svg } : { uri, mime, name, kind }
 }
 
+export type ShowGroupNode = { kind: "media"; media: ShowMedia } | { kind: "group"; group: ShowGroup }
+
+export type ShowGroup = {
+  title?: string
+  layout: "row" | "column"
+  items: readonly ShowGroupNode[]
+}
+
+/** A `show.group` result: a nested tree of titled rows/columns of media previews. */
+export function parseShowGroup(value: unknown, depth = 0): ShowGroup | undefined {
+  if (depth > 8 || !isRecord(value)) return
+  const layout = value.layout
+  if (layout !== "row" && layout !== "column") return
+  if (!Array.isArray(value.items)) return
+  const items: ShowGroupNode[] = []
+  for (const entry of value.items) {
+    if (!isRecord(entry)) continue
+    if (entry.kind === "media") {
+      const media = parseShowMedia(entry.media)
+      if (media) items.push({ kind: "media", media })
+      continue
+    }
+    if (entry.kind === "group") {
+      const group = parseShowGroup(entry.group, depth + 1)
+      if (group) items.push({ kind: "group", group })
+    }
+  }
+  if (items.length === 0) return
+  const title = typeof value.title === "string" && value.title.trim() ? value.title.trim() : undefined
+  return title ? { title, layout, items } : { layout, items }
+}
+
+export function flattenShowGroup(group: ShowGroup): ShowMedia[] {
+  const out: ShowMedia[] = []
+  for (const item of group.items) {
+    if (item.kind === "media") out.push(item.media)
+    else out.push(...flattenShowGroup(item.group))
+  }
+  return out
+}
+
 /** A script that ran more shells than this shows them as one group, expanded on click. */
 export const SHELL_GROUP_THRESHOLD = 3
 

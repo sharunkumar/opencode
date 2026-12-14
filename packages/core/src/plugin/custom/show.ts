@@ -17,6 +17,9 @@ import { Svg } from "./svg.js"
 
 const MEDIA_HEAD_BYTES = 4096
 const MAX_SVG_BYTES = 5 * 1024 * 1024
+const MAX_GROUP_DEPTH = 6
+
+const Layout = Schema.Literals(["row", "column"])
 
 const Input = (what: string) =>
   Schema.Struct({
@@ -31,7 +34,8 @@ const SvgInput = Schema.Struct({
     description: "Inline SVG markup to rasterize and show to the user. Pass either svg or path, not both.",
   }),
   path: Schema.optionalKey(Schema.String).annotate({
-    description: "SVG file on this server or machine to rasterize and show to the user. Pass either svg or path, not both.",
+    description:
+      "SVG file on this server or machine to rasterize and show to the user. Pass either svg or path, not both.",
   }),
   caption: Schema.optionalKey(Schema.String).annotate({
     description: "Text shown with it. Defaults to the file's path or 'SVG'.",
@@ -41,10 +45,68 @@ const SvgInput = Schema.Struct({
   }),
 })
 
+type GroupItemInput =
+  | { readonly kind: "image"; readonly path: string; readonly caption?: string }
+  | { readonly kind: "video"; readonly path: string; readonly caption?: string }
+  | {
+      readonly kind: "svg"
+      readonly svg?: string
+      readonly path?: string
+      readonly caption?: string
+      readonly width?: number
+    }
+  | {
+      readonly kind: "group"
+      readonly title?: string
+      readonly layout?: "row" | "column"
+      readonly items: ReadonlyArray<GroupItemInput>
+    }
+
+const GroupItem: Schema.Codec<GroupItemInput> = Schema.suspend(() =>
+  Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("image"), ...Input("image").fields }),
+    Schema.Struct({ kind: Schema.Literal("video"), ...Input("video").fields }),
+    Schema.Struct({ kind: Schema.Literal("svg"), ...SvgInput.fields }),
+    Schema.Struct({
+      kind: Schema.Literal("group"),
+      title: Schema.optionalKey(Schema.String).annotate({
+        description: "Optional heading shown above the nested group.",
+      }),
+      layout: Schema.optionalKey(Layout).annotate({
+        description:
+          'How items are arranged ("row" or "column"). Defaults to "column" when any item is a nested group, otherwise "row".',
+      }),
+      items: Schema.Array(GroupItem)
+        .pipe(Schema.check(Schema.isMinLength(1)))
+        .annotate({
+          description: "Nested images, videos, SVGs, or groups.",
+        }),
+    }),
+  ]),
+).annotate({ identifier: "ShowGroupItem" })
+
+const GroupInput = Schema.Struct({
+  title: Schema.optionalKey(Schema.String).annotate({ description: "Optional heading shown above the group." }),
+  layout: Schema.optionalKey(Layout).annotate({
+    description:
+      'How items are arranged ("row" or "column"). Defaults to "column" when any item is a nested group, otherwise "row".',
+  }),
+  items: Schema.Array(GroupItem)
+    .pipe(Schema.check(Schema.isMinLength(1)))
+    .annotate({
+      description: "Images, videos, SVGs, or nested groups to display.",
+    }),
+})
+
 const Output = Schema.Struct({
   path: Schema.String,
   mime: Schema.String,
   caption: Schema.String,
+})
+
+const GroupOutput = Schema.Struct({
+  count: Schema.Number,
+  title: Schema.optionalKey(Schema.String),
 })
 
 const imageDescription = [
@@ -63,6 +125,12 @@ const videoDescription = [
 const svgDescription = [
   "Render an SVG (inline markup or a local .svg file) to PNG and show it to the user in the conversation, as a preview they can open.",
   "Pass either `svg` (inline `<svg>...</svg>`) or `path` (an existing .svg file).",
+].join(" ")
+
+const groupDescription = [
+  "Show a structured group of images, videos, SVGs, and nested subgroups to the user without spending model context on their bytes.",
+  "Use this for side-by-side comparisons (for example a column of titled before/after rows) or organized multi-item galleries.",
+  'Each group can set an optional `title` and `layout` ("row" or "column"); layout defaults to "column" when a group contains nested groups and "row" otherwise.',
 ].join(" ")
 
 const kinds = {
@@ -214,34 +282,124 @@ const rasterizeSvg = Effect.fn("CustomShowPlugin.rasterizeSvg")(function* (
   return { output, svgFile }
 })
 
+type ResolvedMedia = {
+  readonly uri: string
+  readonly mime: string
+  readonly name: string
+  readonly kind: Kind
+  readonly svg?: string
+}
+
+type ResolvedGroup = {
+  readonly title?: string
+  readonly layout: "row" | "column"
+  readonly items: ReadonlyArray<
+    | { readonly kind: "media"; readonly media: ResolvedMedia }
+    | { readonly kind: "group"; readonly group: ResolvedGroup }
+  >
+}
+
+const resolveFileMedia = (
+  kind: Kind,
+  services: Services,
+  input: { readonly path: string; readonly caption?: string },
+  context: Context,
+) =>
+  Effect.gen(function* () {
+    const target = yield* services.access.authorizeRead(input.path, context)
+    const head = yield* Effect.result(
+      target.environment.files.read(target.absolute, { offset: 0, length: MEDIA_HEAD_BYTES }),
+    )
+    if (Result.isFailure(head)) return yield* new ToolFailure({ message: `Unable to read ${input.path}` })
+    const mime = Mime.detectMedia(head.success.bytes)
+    if (mime === undefined || !kinds[kind].matches(mime))
+      return yield* new ToolFailure({ message: `${input.path} is not a supported ${kind} file` })
+    const caption = input.caption?.trim() ? input.caption.trim() : target.resource
+    const source =
+      kind === "video" && (yield* playable(services.processes, target.absolute)) === false
+        ? yield* transcode(services, target, head.success.info.size, head.success.info.mtimeMs)
+        : (target.absolute as string)
+    const shown = source === target.absolute ? mime : "video/mp4"
+    return {
+      path: source,
+      mime: shown,
+      caption,
+      media: { uri: pathToFileURL(source).href, mime: shown, name: caption, kind } satisfies ResolvedMedia,
+    }
+  }).pipe(
+    Effect.mapError((error) =>
+      error instanceof ToolFailure ? error : new ToolFailure({ message: `Unable to show ${input.path}`, error }),
+    ),
+  )
+
+const resolveSvgMedia = (
+  services: Services,
+  input: {
+    readonly svg?: string
+    readonly path?: string
+    readonly caption?: string
+    readonly width?: number
+  },
+  context: Context,
+) =>
+  Effect.gen(function* () {
+    const hasInline = input.svg !== undefined
+    const hasPath = input.path !== undefined
+    if (hasInline === hasPath) return yield* new ToolFailure({ message: "Provide either `svg` or `path`, not both" })
+
+    const loaded = hasPath
+      ? yield* Effect.gen(function* () {
+          const target = yield* services.access.authorizeRead(input.path!, context)
+          const read = yield* Effect.result(
+            target.environment.files.read(target.absolute, { offset: 0, length: MAX_SVG_BYTES + 1 }),
+          )
+          if (Result.isFailure(read)) return yield* new ToolFailure({ message: `Unable to read ${input.path}` })
+          if (read.success.bytes.length > MAX_SVG_BYTES)
+            return yield* new ToolFailure({ message: `${input.path} is too large to render as SVG` })
+          return {
+            markup: new TextDecoder().decode(read.success.bytes),
+            fallbackCaption: target.resource,
+            svgPath: target.environment.local && target.machine === undefined ? (target.absolute as string) : undefined,
+          }
+        })
+      : {
+          markup: input.svg!,
+          fallbackCaption: "SVG",
+          svgPath: undefined,
+        }
+
+    if (!loaded.markup.includes("<svg")) return yield* new ToolFailure({ message: "Input is not valid SVG markup" })
+
+    const caption = input.caption?.trim() ? input.caption.trim() : loaded.fallbackCaption
+    const rendered = yield* rasterizeSvg(services, loaded.markup, input.width, loaded.svgPath)
+    return {
+      path: rendered.output,
+      mime: "image/png",
+      caption,
+      media: {
+        uri: pathToFileURL(rendered.output).href,
+        mime: "image/png",
+        name: caption,
+        kind: "image" as const,
+        svg: pathToFileURL(rendered.svgFile).href,
+      } satisfies ResolvedMedia,
+    }
+  }).pipe(
+    Effect.mapError((error) =>
+      error instanceof ToolFailure ? error : new ToolFailure({ message: "Unable to show SVG", error }),
+    ),
+  )
+
 /** Hands the client a path to preview; the model's tool result is a line of text, not the file. */
 const show =
   (kind: Kind, services: Services) => (input: { readonly path: string; readonly caption?: string }, context: Context) =>
-    Effect.gen(function* () {
-      const target = yield* services.access.authorizeRead(input.path, context)
-      const head = yield* Effect.result(
-        target.environment.files.read(target.absolute, { offset: 0, length: MEDIA_HEAD_BYTES }),
-      )
-      if (Result.isFailure(head)) return yield* new ToolFailure({ message: `Unable to read ${input.path}` })
-      const mime = Mime.detectMedia(head.success.bytes)
-      if (mime === undefined || !kinds[kind].matches(mime))
-        return yield* new ToolFailure({ message: `${input.path} is not a supported ${kind} file` })
-      const caption = input.caption?.trim() ? input.caption.trim() : target.resource
-      const source =
-        kind === "video" && (yield* playable(services.processes, target.absolute)) === false
-          ? yield* transcode(services, target, head.success.info.size, head.success.info.mtimeMs)
-          : (target.absolute as string)
-      const shown = source === target.absolute ? mime : "video/mp4"
-      return {
-        output: { path: source, mime: shown, caption },
-        content: [{ type: "text" as const, text: `Shown to the user: ${caption}` }],
+    resolveFileMedia(kind, services, input, context).pipe(
+      Effect.map((resolved) => ({
+        output: { path: resolved.path, mime: resolved.mime, caption: resolved.caption },
+        content: [{ type: "text" as const, text: `Shown to the user: ${resolved.caption}` }],
         // Only the client reads this: the model's tool result is the text above.
-        metadata: { showMedia: { uri: pathToFileURL(source).href, mime: shown, name: caption, kind } },
-      }
-    }).pipe(
-      Effect.mapError((error) =>
-        error instanceof ToolFailure ? error : new ToolFailure({ message: `Unable to show ${input.path}`, error }),
-      ),
+        metadata: { showMedia: resolved.media },
+      })),
     )
 
 const showSvg =
@@ -255,55 +413,98 @@ const showSvg =
     },
     context: Context,
   ) =>
-    Effect.gen(function* () {
-      const hasInline = input.svg !== undefined
-      const hasPath = input.path !== undefined
-      if (hasInline === hasPath)
-        return yield* new ToolFailure({ message: "Provide either `svg` or `path`, not both" })
+    resolveSvgMedia(services, input, context).pipe(
+      Effect.map((resolved) => ({
+        output: { path: resolved.path, mime: resolved.mime, caption: resolved.caption },
+        content: [{ type: "text" as const, text: `Shown to the user: ${resolved.caption}` }],
+        metadata: { showMedia: resolved.media },
+      })),
+    )
 
-      const loaded = hasPath
-        ? yield* Effect.gen(function* () {
-            const target = yield* services.access.authorizeRead(input.path!, context)
-            const read = yield* Effect.result(
-              target.environment.files.read(target.absolute, { offset: 0, length: MAX_SVG_BYTES + 1 }),
-            )
-            if (Result.isFailure(read)) return yield* new ToolFailure({ message: `Unable to read ${input.path}` })
-            if (read.success.bytes.length > MAX_SVG_BYTES)
-              return yield* new ToolFailure({ message: `${input.path} is too large to render as SVG` })
-            return {
-              markup: new TextDecoder().decode(read.success.bytes),
-              fallbackCaption: target.resource,
-              svgPath: target.environment.local && target.machine === undefined ? (target.absolute as string) : undefined,
-            }
-          })
-        : {
-            markup: input.svg!,
-            fallbackCaption: "SVG",
-            svgPath: undefined,
-          }
-
-      if (!loaded.markup.includes("<svg"))
-        return yield* new ToolFailure({ message: "Input is not valid SVG markup" })
-
-      const caption = input.caption?.trim() ? input.caption.trim() : loaded.fallbackCaption
-      const rendered = yield* rasterizeSvg(services, loaded.markup, input.width, loaded.svgPath)
-      return {
-        output: { path: rendered.output, mime: "image/png", caption },
-        content: [{ type: "text" as const, text: `Shown to the user: ${caption}` }],
-        metadata: {
-          showMedia: {
-            uri: pathToFileURL(rendered.output).href,
-            mime: "image/png",
-            name: caption,
-            kind: "image",
-            svg: pathToFileURL(rendered.svgFile).href,
-          },
+const resolveGroup = (
+  services: Services,
+  input: {
+    readonly title?: string
+    readonly layout?: "row" | "column"
+    readonly items: ReadonlyArray<GroupItemInput>
+  },
+  context: Context,
+  depth: number,
+): Effect.Effect<{ readonly group: ResolvedGroup; readonly count: number }, ToolFailure> =>
+  Effect.gen(function* () {
+    if (depth > MAX_GROUP_DEPTH)
+      return yield* new ToolFailure({ message: `show.group nesting exceeds maximum depth of ${MAX_GROUP_DEPTH}` })
+    const resolved = yield* Effect.forEach(
+      input.items,
+      (
+        item,
+      ): Effect.Effect<
+        {
+          readonly node:
+            | { readonly kind: "media"; readonly media: ResolvedMedia }
+            | { readonly kind: "group"; readonly group: ResolvedGroup }
+          readonly count: number
         },
-      }
-    }).pipe(
-      Effect.mapError((error) =>
-        error instanceof ToolFailure ? error : new ToolFailure({ message: "Unable to show SVG", error }),
-      ),
+        ToolFailure
+      > => {
+        if (item.kind === "group") {
+          return resolveGroup(services, item, context, depth + 1).pipe(
+            Effect.map((nested) => ({
+              node: { kind: "group" as const, group: nested.group },
+              count: nested.count,
+            })),
+          )
+        }
+        if (item.kind === "svg") {
+          return resolveSvgMedia(services, item, context).pipe(
+            Effect.map((svg) => ({
+              node: { kind: "media" as const, media: svg.media },
+              count: 1,
+            })),
+          )
+        }
+        return resolveFileMedia(item.kind, services, item, context).pipe(
+          Effect.map((file) => ({
+            node: { kind: "media" as const, media: file.media },
+            count: 1,
+          })),
+        )
+      },
+      { concurrency: 4 },
+    )
+    const title = input.title?.trim() || undefined
+    const layout = input.layout ?? (input.items.some((item) => item.kind === "group") ? "column" : "row")
+    return {
+      group: {
+        ...(title ? { title } : {}),
+        layout,
+        items: resolved.map((entry) => entry.node),
+      },
+      count: resolved.reduce((total, entry) => total + entry.count, 0),
+    }
+  })
+
+const showGroup =
+  (services: Services) =>
+  (
+    input: {
+      readonly title?: string
+      readonly layout?: "row" | "column"
+      readonly items: ReadonlyArray<GroupItemInput>
+    },
+    context: Context,
+  ) =>
+    resolveGroup(services, input, context, 0).pipe(
+      Effect.map(({ group, count }) => ({
+        output: { count, ...(group.title ? { title: group.title } : {}) },
+        content: [
+          {
+            type: "text" as const,
+            text: `Shown group to the user${group.title ? `: ${group.title}` : ""} (${count} item${count === 1 ? "" : "s"})`,
+          },
+        ],
+        metadata: { showGroup: group },
+      })),
     )
 
 export const Plugin = define({
@@ -337,6 +538,14 @@ export const Plugin = define({
           input: SvgInput,
           output: Output,
           execute: showSvg(services),
+        })
+        editor.add({
+          name: "group",
+          options: { namespace: "show" },
+          description: groupDescription,
+          input: GroupInput,
+          output: GroupOutput,
+          execute: showGroup(services),
         })
       })
       .pipe(Effect.orDie)

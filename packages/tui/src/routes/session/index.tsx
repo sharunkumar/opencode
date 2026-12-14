@@ -118,8 +118,8 @@ import { Keymap, type KeymapCommand } from "../../context/keymap"
 import { MediaTile } from "../../component/media/tile"
 import type { MediaItem } from "../../component/media/model"
 import { usePathFormatter } from "../../context/path-format"
-import type { ShowMedia } from "../../util/tool-display"
-import { parseShowMedia } from "../../util/tool-display"
+import type { ShowGroup, ShowMedia } from "../../util/tool-display"
+import { flattenShowGroup, parseShowGroup, parseShowMedia } from "../../util/tool-display"
 import { useLocation } from "../../context/location"
 import { Slot } from "../../plugin/render"
 import { usePlugin } from "../../plugin/context"
@@ -3041,6 +3041,9 @@ function ToolPart(props: { part: SessionMessageAssistantTool; messageID: string;
       <Match when={display() === "show_image" || display() === "show_video" || display() === "show_svg"}>
         <ShowFile {...toolprops} />
       </Match>
+      <Match when={display() === "show_group"}>
+        <ShowGroupTool {...toolprops} />
+      </Match>
       <Match when={true}>
         <GenericTool {...toolprops} />
       </Match>
@@ -3063,38 +3066,185 @@ const showMediaItem = (shown: ShowMedia): MediaItem => ({
   ...(shown.svg ? { svg: shown.svg } : {}),
 })
 
+type IndexedShowMedia = {
+  readonly shown: ShowMedia
+  readonly item: MediaItem
+  readonly index: number
+}
+
+type IndexedShowGroup = {
+  readonly title?: string
+  readonly layout: "row" | "column"
+  readonly items: ReadonlyArray<
+    | { readonly kind: "media"; readonly entry: IndexedShowMedia }
+    | { readonly kind: "group"; readonly group: IndexedShowGroup }
+  >
+}
+
+function indexShowGroup(group: ShowGroup, cursor: { value: number }): IndexedShowGroup {
+  return {
+    ...(group.title ? { title: group.title } : {}),
+    layout: group.layout,
+    items: group.items.map((node) => {
+      if (node.kind === "media") {
+        const index = cursor.value++
+        return { kind: "media" as const, entry: { shown: node.media, item: showMediaItem(node.media), index } }
+      }
+      return { kind: "group" as const, group: indexShowGroup(node.group, cursor) }
+    }),
+  }
+}
+
+function chunkEntries<T>(items: readonly T[], size: number): T[][] {
+  const perRow = Math.max(1, size)
+  const rows: T[][] = []
+  for (let i = 0; i < items.length; i += perRow) {
+    rows.push(items.slice(i, i + perRow))
+  }
+  return rows
+}
+
+function ShowMediaRow(props: {
+  entries: readonly IndexedShowMedia[]
+  availableWidth: number
+  onOpen: (index: number) => void
+}) {
+  const theme = useTheme()
+  const pathFormatter = usePathFormatter()
+  const perRow = createMemo(() => Math.max(1, Math.floor((props.availableWidth + 1) / 19)))
+  const rows = createMemo(() => chunkEntries(props.entries, perRow()))
+  const tileWidth = (count: number) =>
+    Math.max(12, Math.min(28, Math.floor((props.availableWidth - Math.max(0, count - 1)) / Math.max(1, count))))
+
+  return (
+    <box flexDirection="column" gap={1}>
+      <For each={rows()}>
+        {(row) => {
+          const width = () => tileWidth(row.length)
+          return (
+            <box flexDirection="column" gap={0}>
+              <box flexDirection="row" gap={1}>
+                <For each={row}>
+                  {(entry) => (
+                    <MediaTile item={entry.item} width={width()} height={12} onOpen={() => props.onOpen(entry.index)} />
+                  )}
+                </For>
+              </box>
+              <box flexDirection="row" gap={1}>
+                <For each={row}>
+                  {(entry) => (
+                    <box width={width()} flexShrink={0}>
+                      <text fg={theme.text.muted}>
+                        {entry.shown.kind === "video" ? "▶ " : ""}
+                        {pathFormatter.format(entry.shown.name)}
+                      </text>
+                    </box>
+                  )}
+                </For>
+              </box>
+            </box>
+          )
+        }}
+      </For>
+    </box>
+  )
+}
+
 // Files the user is meant to look at. Their bytes stay out of the model, so the strip draws the previews itself.
 function ShowMediaStrip(props: { shows: readonly ShowMedia[] }) {
   const ctx = use()
   const media = useMedia()
-  const theme = useTheme()
   const renderer = useRenderer()
-  const pathFormatter = usePathFormatter()
-  const items = createMemo(() => props.shows.map(showMediaItem))
-  const width = createMemo(() => Math.max(12, Math.min(28, Math.floor((ctx.width - 10) / Math.max(1, items().length)))))
+  const entries = createMemo<IndexedShowMedia[]>(() =>
+    props.shows.map((shown, index) => ({ shown, item: showMediaItem(shown), index })),
+  )
+  const items = createMemo(() => entries().map((entry) => entry.item))
   const open = (index: number) => {
     if (renderer.getSelection()?.getSelectedText()) return
     media.openViewer(items(), index)
   }
   return (
-    <box paddingLeft={3} marginTop={1} flexDirection="column" gap={0}>
-      <box flexDirection="row" gap={1}>
-        <For each={items()}>
-          {(item, index) => <MediaTile item={item} width={width()} height={12} onOpen={() => open(index())} />}
-        </For>
-      </box>
-      <box flexDirection="row" gap={1}>
-        <For each={props.shows}>
-          {(shown) => (
-            <box width={width()} flexShrink={0}>
-              <text fg={theme.text.muted}>
-                {shown.kind === "video" ? "▶ " : ""}
-                {pathFormatter.format(shown.name)}
-              </text>
+    <box paddingLeft={3} marginTop={1}>
+      <ShowMediaRow entries={entries()} availableWidth={Math.max(20, ctx.width - 10)} onOpen={open} />
+    </box>
+  )
+}
+
+function ShowGroupBranch(props: {
+  group: IndexedShowGroup
+  depth: number
+  availableWidth: number
+  onOpen: (index: number) => void
+}) {
+  const theme = useTheme()
+  const indent = () => (props.group.title ? 2 : 0)
+  const innerWidth = () => Math.max(16, props.availableWidth - indent())
+  const allMedia = createMemo(() => props.group.items.every((item) => item.kind === "media"))
+  const mediaEntries = createMemo(() =>
+    props.group.items.flatMap((item) => (item.kind === "media" ? [item.entry] : [])),
+  )
+
+  return (
+    <box flexDirection="column" gap={0}>
+      <Show when={props.group.title}>
+        {(title) => (
+          <text fg={props.depth === 0 ? theme.text.base : theme.text.muted}>
+            <b>{title()}</b>
+          </text>
+        )}
+      </Show>
+      <box paddingLeft={indent()} flexDirection="column" gap={1}>
+        <Show
+          when={props.group.layout === "row" && allMedia()}
+          fallback={
+            <box flexDirection={props.group.layout} gap={props.group.layout === "row" ? 2 : 1}>
+              <For each={props.group.items}>
+                {(item) => {
+                  const childWidth = () =>
+                    props.group.layout === "row"
+                      ? Math.max(
+                          16,
+                          Math.floor(
+                            (innerWidth() - Math.max(0, props.group.items.length - 1) * 2) /
+                              Math.max(1, props.group.items.length),
+                          ),
+                        )
+                      : innerWidth()
+                  return item.kind === "media" ? (
+                    <ShowMediaRow entries={[item.entry]} availableWidth={childWidth()} onOpen={props.onOpen} />
+                  ) : (
+                    <ShowGroupBranch
+                      group={item.group}
+                      depth={props.depth + 1}
+                      availableWidth={childWidth()}
+                      onOpen={props.onOpen}
+                    />
+                  )
+                }}
+              </For>
             </box>
-          )}
-        </For>
+          }
+        >
+          <ShowMediaRow entries={mediaEntries()} availableWidth={innerWidth()} onOpen={props.onOpen} />
+        </Show>
       </box>
+    </box>
+  )
+}
+
+function ShowGroupView(props: { group: ShowGroup }) {
+  const ctx = use()
+  const media = useMedia()
+  const renderer = useRenderer()
+  const gallery = createMemo(() => flattenShowGroup(props.group).map(showMediaItem))
+  const indexed = createMemo(() => indexShowGroup(props.group, { value: 0 }))
+  const open = (index: number) => {
+    if (renderer.getSelection()?.getSelectedText()) return
+    media.openViewer(gallery(), index)
+  }
+  return (
+    <box paddingLeft={3} marginTop={1}>
+      <ShowGroupBranch group={indexed()} depth={0} availableWidth={Math.max(20, ctx.width - 10)} onOpen={open} />
     </box>
   )
 }
@@ -3104,6 +3254,15 @@ function ShowFile(props: ToolProps) {
   return (
     <Show when={shown()} fallback={<GenericTool {...props} />}>
       {(value) => <ShowMediaStrip shows={[value()]} />}
+    </Show>
+  )
+}
+
+function ShowGroupTool(props: ToolProps) {
+  const group = createMemo(() => parseShowGroup(props.metadata.showGroup))
+  return (
+    <Show when={group()} fallback={<GenericTool {...props} />}>
+      {(value) => <ShowGroupView group={value()} />}
     </Show>
   )
 }
@@ -3987,6 +4146,12 @@ function Execute(props: ToolProps) {
       return shown === undefined ? [] : [shown]
     }),
   )
+  const showGroups = createMemo(() =>
+    calls().flatMap((call) => {
+      const group = parseShowGroup(call.metadata?.showGroup)
+      return group === undefined ? [] : [group]
+    }),
+  )
   const rows = createMemo(() =>
     shells().grouped ? calls().filter((call) => canonicalToolName(call.tool) !== "shell") : calls(),
   )
@@ -4023,6 +4188,7 @@ function Execute(props: ToolProps) {
       <Show when={shows().length > 0}>
         <ShowMediaStrip shows={shows()} />
       </Show>
+      <For each={showGroups()}>{(group) => <ShowGroupView group={group} />}</For>
       <Show when={showOutput()}>
         <box paddingLeft={3}>
           <For each={outputPreview().split("\n")}>
