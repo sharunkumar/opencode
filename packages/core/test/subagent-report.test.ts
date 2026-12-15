@@ -455,7 +455,7 @@ describe("SubagentReport settlement", () => {
       const afterCancel = yield* SessionInbox.list(database.db, parent)
       expect(afterCancel).toHaveLength(2)
       expect(text(afterCancel[1])).toContain('state="cancelled"')
-      expect(text(afterCancel[1])).toContain("Subagent cancelled")
+      expect(text(afterCancel[1])).toContain("Subagent cancelled by the user")
       expect(text(afterCancel[1])).toContain("Background work still running:\n- shell (sh_cancel): bun test")
     }),
   )

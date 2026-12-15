@@ -70,6 +70,15 @@ const COMPLETED_LIMIT = 25
 
 export type CancelSource = "user" | "agent" | "session"
 
+export type CancelSubject = "Command" | "Subagent" | "Script"
+
+export function cancelledMessage(subject: CancelSubject, source: CancelSource | undefined) {
+  if (source === "user") return `${subject} cancelled by the user`
+  if (source === "agent") return `${subject} cancelled by the agent`
+  if (source === "session") return `${subject} cancelled because its session was stopped`
+  return `${subject} cancelled`
+}
+
 export interface CancelOptions {
   /** Leave no completion notice: the caller reports the cancel itself. */
   readonly quiet?: boolean
@@ -86,7 +95,7 @@ export type Info = {
   completed_at?: number
   output?: string
   error?: string
-  cancelled_by?: CancelSource;
+  cancelled_by?: CancelSource
   progress?: JobProgress
   metadata?: Record<string, unknown>
   notificationID?: SessionMessage.ID
@@ -440,7 +449,10 @@ export const make = Effect.gen(function* () {
       state.jobs,
       (
         jobs,
-      ): readonly [{ readonly info: Info; readonly recovery?: Recovery; readonly changed: boolean } | undefined, Map<string, Active>] => {
+      ): readonly [
+        { readonly info: Info; readonly recovery?: Recovery; readonly changed: boolean } | undefined,
+        Map<string, Active>,
+      ] => {
         const job = jobs.get(id)
         if (!job || job.info.status !== "running") return [undefined, jobs]
         if (progressEqual(job.info.progress, clean)) return [{ info: snapshot(job), changed: false }, jobs]

@@ -231,12 +231,7 @@ const backgroundResult = (info: ShellSchema.Info, now: number, timeout?: number)
   status: "running" as const,
 })
 
-const cancelledMessage = (source: Job.CancelSource | undefined) => {
-  if (source === "user") return "Command cancelled by the user"
-  if (source === "agent") return "Command cancelled by the agent"
-  if (source === "session") return "Command cancelled because its session was stopped"
-  return "Command cancelled"
-}
+const cancelledMessage = (source: Job.CancelSource | undefined) => Job.cancelledMessage("Command", source)
 
 // Tells the session how a background command ended, once its job settles.
 const notify = Effect.fnUntraced(function* (

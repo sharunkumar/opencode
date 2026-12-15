@@ -3,7 +3,7 @@ export * as SubagentReport from "./subagent-report.js"
 import { Automation } from "@opencode/schema/automation"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { Effect, Result } from "effect"
-import type { Job } from "../../job.js"
+import { Job } from "../../job.js"
 import { SessionBackground } from "../background.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionMessage } from "../message.js"
@@ -59,9 +59,11 @@ export const make = (deps: Deps) => {
     outcome: Exclude<Outcome, { readonly type: "interrupted"; readonly reason: "shutdown" }>,
     startedSeq: number | undefined,
     mode: "background" | "none",
+    cancelledBy: Job.CancelSource | undefined,
   ): Effect.fn.Return<{ readonly status: Exclude<Job.Status, "running">; readonly body: string } | undefined> {
     if (outcome.type === "failed") return { status: "error", body: outcome.error.message }
-    if (outcome.type === "interrupted") return { status: "cancelled", body: "Subagent cancelled" }
+    if (outcome.type === "interrupted")
+      return { status: "cancelled", body: Job.cancelledMessage("Subagent", cancelledBy) }
     // A corrupt message row must not abort the release or skip the outbox row.
     const assistant = yield* deps.store.lastAssistantAfter({ sessionID, afterSeq: startedSeq }).pipe(Effect.result)
     if (Result.isFailure(assistant)) return { status: "error", body: assistant.failure.message }
@@ -163,6 +165,8 @@ export const make = (deps: Deps) => {
         deliver: Effect.void,
       }
     }
+    const cancelledBy =
+      outcome.type === "interrupted" ? ((yield* deps.jobs.get(sessionID))?.cancelled_by ?? "user") : undefined
     const jobState = yield* deps.jobs.prepareSubagentReport(sessionID, period?.boundGeneration)
     // An automation run's child or a Code Mode agent() child finishes quietly; only a follow-up the parent sent through a Job reports back.
     if (
@@ -199,7 +203,7 @@ export const make = (deps: Deps) => {
           }
           return
         }
-        const resolved = yield* resolveBody(sessionID, outcome, period?.startedSeq, jobState.mode)
+        const resolved = yield* resolveBody(sessionID, outcome, period?.startedSeq, jobState.mode, cancelledBy)
         if (!resolved) return
         const recovery =
           jobState.mode === "background"
