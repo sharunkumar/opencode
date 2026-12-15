@@ -204,6 +204,10 @@ The plugin `custom.tool.show` adds `show_image`, `show_video`, `show_svg`, and `
 
 `/undo`, a message's Revert, and `/redo` move the conversation only; the files a revert covers are left as they are. Pass `files: true` to `session.revert.stage` to restore them.
 
+## Quiet Subagent While Background Work Runs
+
+A subagent does not report back to its parent when it goes idle if it still has running background work (such as a background shell or nested subagent). Its subagent job stays running until the background work finishes and the child completes its final turn. Failures and user interruptions still report immediately.
+
 ## Instruction Filenames
 
 `InstructionDiscovery.filenames(discovery)` lists the instruction files that load automatically: `AGENTS.md`, `CLAUDE.local.md`, `AGENTS.local.md`, and `PATCH.md`, plus `CLAUDE.md` when discovery allows it. Upstream's function keeps its name and signature; the fork list lives inside it, so upstream call sites work unchanged.

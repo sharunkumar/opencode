@@ -203,7 +203,7 @@ describe("SubagentReport settlement", () => {
     }),
   )
 
-  it.effect("reports immediately with still-running background work and skips non-running descendants", () =>
+  it.effect("suppresses intermediate report while child still has running background work", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
       const jobs = yield* Job.Service
@@ -275,25 +275,9 @@ describe("SubagentReport settlement", () => {
       yield* execution.wake(child)
       yield* execution.awaitIdle(child)
 
-      // The report does not wait for descendants: they are genuinely draining right now.
+      // Descendants are still draining, so the parent is not woken with an intermediate report.
       expect(yield* execution.isActive(active)).toBe(true)
-      expect(yield* SessionInbox.list(database.db, parent)).toMatchObject([
-        {
-          payload: {
-            text: [
-              `<background-result kind="subagent" sessionID="${child}" state="running" description="Background audit">`,
-              "Started tests",
-              "",
-              "Background work still running:",
-              "- shell (sh_1): bun test --watch",
-              "- image (test/painter): /tmp/chart.png",
-              `- subagent (subagent, sessionID: ${active}): ${active}`,
-              "</background-result>",
-            ].join("\n"),
-            metadata: { state: "completed" },
-          },
-        },
-      ])
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
 
       if (!shell.notificationID || !image.notificationID) return yield* Effect.die("background marker missing")
       yield* jobs.completeBackground(shell.notificationID)
@@ -329,11 +313,9 @@ describe("SubagentReport settlement", () => {
 
       yield* execution.wake(child)
       yield* execution.awaitIdle(child)
-      const first = yield* SessionInbox.list(database.db, parent)
-      expect(text(first[0])).toContain("Started tests")
-      expect(text(first[0])).toContain("Background work still running:\n- shell (sh_turn): bun test")
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
 
-      // The shell finishing wakes the child: that is a new busy period with its own boundary.
+      // The shell finishing wakes the child: once no background work remains, it reports the final answer.
       yield* Deferred.succeed(shellDone, undefined)
       yield* jobs.wait({ id: shell.id })
       const marker = (yield* jobs.pendingBackground)[0]
@@ -343,11 +325,10 @@ describe("SubagentReport settlement", () => {
       yield* execution.awaitIdle(child)
 
       const second = yield* SessionInbox.list(database.db, parent)
-      expect(second).toHaveLength(2)
-      expect(second[1]?.id).not.toBe(first[0]?.id)
-      expect(text(second[1])).toContain("Tests green")
-      expect(text(second[1])).not.toContain("Started tests")
-      expect(text(second[1])).not.toContain("Background work still running:")
+      expect(second).toHaveLength(1)
+      expect(text(second[0])).toContain("Tests green")
+      expect(text(second[0])).not.toContain("Started tests")
+      expect(text(second[0])).not.toContain("Background work still running:")
 
       // A human or parent follow-up prompt is another period with its own answer.
       const inbox = yield* SessionInbox.Service
@@ -359,9 +340,10 @@ describe("SubagentReport settlement", () => {
       yield* execution.wake(child)
       yield* execution.awaitIdle(child)
       const third = yield* SessionInbox.list(database.db, parent)
-      expect(third).toHaveLength(3)
-      expect(text(third[2])).toContain("Follow-up answer")
-      expect(text(third[2])).not.toContain("Tests green")
+      expect(third).toHaveLength(2)
+      expect(third[1]?.id).not.toBe(second[0]?.id)
+      expect(text(third[1])).toContain("Follow-up answer")
+      expect(text(third[1])).not.toContain("Tests green")
     }),
   )
 
@@ -608,7 +590,7 @@ describe("SubagentReport outbox", () => {
         store,
         jobs,
         inbox,
-        draining: Effect.succeed(new Set([grandchild])),
+        draining: Effect.succeed(new Set()),
         wake: (sessionID) => Effect.sync(() => void wakes.push(sessionID)),
       })
       const job = yield* jobs.start({
@@ -640,17 +622,7 @@ describe("SubagentReport outbox", () => {
           session_id: parent,
           status: "completed",
           output: "Outbox report",
-          recovery: {
-            outstanding: [
-              {
-                kind: "subagent",
-                sessionID: child,
-                childSessionID: grandchild,
-                agent: "explore",
-                description: "Check logs",
-              },
-            ],
-          },
+          recovery: { outstanding: [] },
         },
       ])
 

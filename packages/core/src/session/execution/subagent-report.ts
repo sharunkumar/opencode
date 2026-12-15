@@ -153,8 +153,17 @@ export const make = (deps: Deps) => {
   ) {
     const period = periods.get(sessionID)
     periods.delete(sessionID)
-    const jobState = yield* deps.jobs.prepareSubagentReport(sessionID, period?.boundGeneration)
     const initial = yield* deps.store.get(sessionID)
+    const running = initial?.parentID
+      ? yield* SessionBackground.outstanding(deps.jobs, deps.store, sessionID, yield* deps.draining)
+      : []
+    if (outcome.type === "succeeded" && running.length > 0) {
+      return {
+        commit: () => deps.store.release(sessionID, period?.startedSeq),
+        deliver: Effect.void,
+      }
+    }
+    const jobState = yield* deps.jobs.prepareSubagentReport(sessionID, period?.boundGeneration)
     // An automation run's child or a Code Mode agent() child finishes quietly; only a follow-up the parent sent through a Job reports back.
     if (
       (!initial?.parentID ||
@@ -167,9 +176,6 @@ export const make = (deps: Deps) => {
         deliver: Effect.void,
       }
     }
-    const running = initial?.parentID
-      ? yield* SessionBackground.outstanding(deps.jobs, deps.store, sessionID, yield* deps.draining)
-      : []
 
     const box: { postCommit: PostCommit } = { postCommit: { type: "none" } }
 
