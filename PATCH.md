@@ -115,8 +115,8 @@ Session tabs are vertical by default in the TUI (`tabs.layout`) and in the deskt
 
 The expanded vertical rail (`packages/tui/src/component/custom-session-tabs.tsx`) replaces upstream's vertical tab list with a T3 Code–style sidebar while leaving upstream's `session-tabs.tsx` untouched for horizontal tabs:
 
-- **Top toolbar**: `⌕ Search`, `▽` inline project filter, and `+` new session button.
-- **Compact 1-line rows grouped by project**: Colored project headers group sessions within each section. Each 1-line row shows the status indicator, single-line truncated title (with rename shimmer and unread glow), and live relative age (`now`, `7m`, `2h`, `3d`; swaps to `✕` on hover for idle tabs).
+- **Action bar at bottom of threads**: wide `+ New` button with a compact `⌕` search button on the right.
+- **Compact 1-line rows**: Threads in the TUI's starting project render flat at the top with no header; threads from other projects group below under colored project headers. Each 1-line row shows the status indicator, single-line truncated title (with rename shimmer and unread glow), and live relative age (`now`, `7m`, `2h`, `3d`; swaps to `✕` on hover for idle tabs).
 - **Lifecycle sections**: optional `PINNED` at the top (persisted via TUI storage, toggled from the right-click menu), main open threads grouped by project (active recent-first with working/shell tabs sunk to the bottom), and a bottom-docked `SETTLED` section (always open; middle-clicking or clicking `✕` settles a thread, clicking a settled thread views it without moving it back, and it automatically returns only if it starts working again; middle-click or `✕` in `SETTLED` closes it).
 
 ## Tab Shell Marker (TUI)

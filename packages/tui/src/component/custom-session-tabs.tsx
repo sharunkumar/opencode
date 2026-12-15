@@ -454,7 +454,6 @@ export function CustomVerticalSessionTabs(
   const renderer = useRenderer()
   const theme = useTheme()
   const background = () => theme.background.raised.base
-  const actionSelected = () => theme.background.action.primary.selected
   const actionHovered = () => theme.background.raised.high
   const base = useTheme()
   const config = useConfig().data
@@ -468,10 +467,7 @@ export function CustomVerticalSessionTabs(
   const idleNumber = () => tint(theme.text.formfield.base, background(), 0.55)
 
   const prefs = createPrefs()
-  const [projectFilter, setProjectFilter] = createSignal<string>()
-  const [filterOpen, setFilterOpen] = createSignal(false)
   const [searchHovered, setSearchHovered] = createSignal(false)
-  const [filterHovered, setFilterHovered] = createSignal(false)
   const [addHovered, setAddHovered] = createSignal(false)
   const [now, setNow] = createSignal(props.now ? props.now() : Date.now())
   if (!props.now) {
@@ -490,6 +486,14 @@ export function CustomVerticalSessionTabs(
   const [scrollTop, setScrollTop] = createSignal(0)
   const [dragging, setDragging] = createSignal<string>()
   const [contextMenu, setContextMenu] = createSignal<TabContextMenuState>()
+
+  const homeProject = createMemo(() => {
+    if (!data) return undefined
+    const loc = data.location.default()
+    const info = data.location.info(loc)
+    const proj = info ? data.project.get(info.project.id) : undefined
+    return projectName(proj, loc.directory)
+  })
 
   const group = (sessionID: string) => {
     const fixture = tabs.group?.(sessionID)
@@ -570,23 +574,6 @@ export function CustomVerticalSessionTabs(
   )
   const itemStatus = (tab: SessionTab) => statuses().get(tab.sessionID)!
 
-  const availableProjects = createMemo(() => {
-    const seen = new Set<string>()
-    const list: string[] = []
-    for (const tab of rawItems()) {
-      const name = group(tab.sessionID)
-      if (!name || seen.has(name)) continue
-      seen.add(name)
-      list.push(name)
-    }
-    return list
-  })
-
-  createEffect(() => {
-    const active = projectFilter()
-    if (active && !availableProjects().includes(active)) setProjectFilter(undefined)
-  })
-
   const isWorking = (sessionID: string) => {
     const s = statuses().get(sessionID)
     if (!s) return false
@@ -607,8 +594,6 @@ export function CustomVerticalSessionTabs(
       settled: prefs.settled(),
       isWorking,
       updatedAt,
-      projectFilter: projectFilter(),
-      projectOf: group,
     }),
   )
 
@@ -926,36 +911,47 @@ export function CustomVerticalSessionTabs(
   }
 
   const renderGroupedList = (list: SessionTab[]) => {
-    const grouped = groupSessionTabs(list, group)
+    const home = homeProject()
+    const homeTabs = home ? list.filter((tab) => group(tab.sessionID) === home) : []
+    const otherTabs = groupSessionTabs(home ? list.filter((tab) => group(tab.sessionID) !== home) : list, group)
     return (
-      <For each={grouped}>
-        {(tab, idx) => {
-          const label = () => group(tab.sessionID)
-          const showHeader = () => {
-            const currentLabel = label()
-            if (!currentLabel) return false
-            const prev = grouped[idx() - 1]
-            return currentLabel !== (prev ? group(prev.sessionID) : undefined)
-          }
-          return (
-            <box flexDirection="column" width="100%">
-              <Show when={showHeader()}>
-                <box width="100%" height={1} paddingLeft={1} paddingRight={1} marginTop={idx() > 0 ? 1 : 0}>
-                  <text
-                    fg={providerColor(theme, label()!)}
-                    wrapMode="none"
-                    selectable={false}
-                    attributes={TextAttributes.BOLD}
+      <box flexDirection="column" width="100%">
+        <For each={homeTabs}>{renderExpandedCard}</For>
+        <For each={otherTabs}>
+          {(tab, idx) => {
+            const label = () => group(tab.sessionID)
+            const showHeader = () => {
+              const currentLabel = label()
+              if (!currentLabel) return false
+              const prev = otherTabs[idx() - 1]
+              return currentLabel !== (prev ? group(prev.sessionID) : undefined)
+            }
+            return (
+              <box flexDirection="column" width="100%">
+                <Show when={showHeader()}>
+                  <box
+                    width="100%"
+                    height={1}
+                    paddingLeft={1}
+                    paddingRight={1}
+                    marginTop={homeTabs.length > 0 || idx() > 0 ? 1 : 0}
                   >
-                    {Locale.truncateWidth(label()!, Math.max(4, width() - 2))}
-                  </text>
-                </box>
-              </Show>
-              {renderExpandedCard(tab)}
-            </box>
-          )
-        }}
-      </For>
+                    <text
+                      fg={providerColor(theme, label()!)}
+                      wrapMode="none"
+                      selectable={false}
+                      attributes={TextAttributes.BOLD}
+                    >
+                      {Locale.truncateWidth(label()!, Math.max(4, width() - 2))}
+                    </text>
+                  </box>
+                </Show>
+                {renderExpandedCard(tab)}
+              </box>
+            )
+          }}
+        </For>
+      </box>
     )
   }
 
@@ -1005,166 +1001,6 @@ export function CustomVerticalSessionTabs(
       {/* Compact rail controls */}
       <Show when={compact()}>
         <SessionTabsRailControls width={width()} tabs={tabs} belowHighlighted={belowHighlighted()} />
-      </Show>
-
-      {/* Expanded T3 top toolbar: Search | Filter | + New */}
-      <Show when={!compact()}>
-        <box
-          height={1}
-          width="100%"
-          flexShrink={0}
-          flexDirection="row"
-          justifyContent="space-between"
-          paddingLeft={1}
-          paddingRight={1}
-          marginBottom={1}
-        >
-          <box
-            flexGrow={1}
-            minWidth={0}
-            flexDirection="row"
-            backgroundColor={searchHovered() ? actionHovered() : undefined}
-            onMouseOver={() => setSearchHovered(true)}
-            onMouseOut={() => setSearchHovered(false)}
-            onMouseUp={(event) => {
-              if (event.button === RIGHT_MOUSE_BUTTON) return
-              event.stopPropagation()
-              triggerSearch()
-            }}
-          >
-            <text fg={searchHovered() ? theme.text.base : theme.text.muted} wrapMode="none" selectable={false}>
-              ⌕ Search
-            </text>
-          </box>
-          <box flexDirection="row" flexShrink={0} gap={1}>
-            <Show when={availableProjects().length > 1 || projectFilter()}>
-              <box
-                backgroundColor={filterHovered() || filterOpen() ? actionHovered() : undefined}
-                onMouseOver={() => setFilterHovered(true)}
-                onMouseOut={() => setFilterHovered(false)}
-                onMouseUp={(event) => {
-                  if (event.button === RIGHT_MOUSE_BUTTON) return
-                  event.stopPropagation()
-                  setFilterOpen((open) => !open)
-                }}
-              >
-                <text
-                  fg={projectFilter() ? theme.hue.accent[200] : filterHovered() ? theme.text.base : theme.text.muted}
-                  selectable={false}
-                >
-                  ▽
-                </text>
-              </box>
-            </Show>
-            <Show when={tabs.add || newTab()}>
-              <box
-                ref={(element: BoxRenderable) => (addRow = element)}
-                backgroundColor={newTab() ? actionSelected() : addHovered() ? actionHovered() : undefined}
-                onMouseOver={() => setAddHovered(true)}
-                onMouseOut={() => setAddHovered(false)}
-                onMouseDown={(event: MouseEvent) => {
-                  didDrag = false
-                  setDragging(undefined)
-                  addPressed = event.button !== RIGHT_MOUSE_BUTTON
-                  if (addPressed) return
-                  if (!rail) return
-                  setContextMenu({ x: event.x, y: event.y })
-                  event.preventDefault()
-                  event.stopPropagation()
-                }}
-                onMouseUp={(event: MouseEvent) => {
-                  if (event.button === RIGHT_MOUSE_BUTTON) return
-                  if (suppressClick || !addPressed) return
-                  addPressed = false
-                  event.stopPropagation()
-                  if (!newTab()) tabs.add?.()
-                }}
-                onMouseDragEnd={() => (addPressed = false)}
-              >
-                <text
-                  fg={newTab() || addHovered() ? theme.text.base : theme.text.muted}
-                  selectable={false}
-                  attributes={newTab() ? TextAttributes.BOLD : undefined}
-                >
-                  +
-                </text>
-              </box>
-            </Show>
-          </box>
-        </box>
-
-        {/* Active filter pill or project picker */}
-        <Show when={filterOpen()}>
-          <box flexDirection="column" width="100%" paddingLeft={1} paddingRight={1} marginBottom={1}>
-            <box
-              height={1}
-              backgroundColor={!projectFilter() ? actionSelected() : undefined}
-              onMouseUp={(event) => {
-                if (event.button === RIGHT_MOUSE_BUTTON) return
-                event.stopPropagation()
-                setProjectFilter(undefined)
-                setFilterOpen(false)
-              }}
-            >
-              <text fg={!projectFilter() ? theme.text.base : theme.text.muted} wrapMode="none" selectable={false}>
-                All projects
-              </text>
-            </box>
-            <For each={availableProjects()}>
-              {(name) => {
-                const selected = () => projectFilter() === name
-                const color = () => providerColor(theme, name)
-                return (
-                  <box
-                    height={1}
-                    flexDirection="row"
-                    backgroundColor={selected() ? actionSelected() : undefined}
-                    onMouseUp={(event) => {
-                      if (event.button === RIGHT_MOUSE_BUTTON) return
-                      event.stopPropagation()
-                      setProjectFilter(name)
-                      setFilterOpen(false)
-                    }}
-                  >
-                    <text fg={color()} wrapMode="none" selectable={false} attributes={TextAttributes.BOLD}>
-                      {projectBadge(name)}
-                    </text>
-                    <text fg={selected() ? theme.text.base : theme.text.muted} wrapMode="none" selectable={false}>
-                      {" " + Locale.truncateWidth(name, Math.max(4, width() - 6))}
-                    </text>
-                  </box>
-                )
-              }}
-            </For>
-          </box>
-        </Show>
-
-        <Show when={!filterOpen() && projectFilter()}>
-          {(name) => (
-            <box
-              height={1}
-              width="100%"
-              paddingLeft={1}
-              paddingRight={1}
-              marginBottom={1}
-              flexDirection="row"
-              justifyContent="space-between"
-              backgroundColor={actionHovered()}
-              onMouseUp={(event) => {
-                if (event.button === RIGHT_MOUSE_BUTTON) return
-                event.stopPropagation()
-                setProjectFilter(undefined)
-              }}
-            >
-              <text fg={theme.text.base} wrapMode="none" selectable={false}>
-                {Locale.truncateWidth(`Filter: ${name()}`, Math.max(4, width() - 4))}
-              </text>
-              <text fg={theme.text.muted} selectable={false}>
-                ✕
-              </text>
-            </box>
-          )}
-        </Show>
       </Show>
 
       <scrollbox
@@ -1361,6 +1197,72 @@ export function CustomVerticalSessionTabs(
                 {renderGroupedList([...sections().active, ...sections().working])}
               </box>
             </Show>
+
+            {/* Bottom action row: wide + New button + compact Search button */}
+            <box width="100%" height={1} marginTop={1} paddingLeft={1} paddingRight={1} flexDirection="row" gap={1}>
+              <Show when={tabs.add || newTab()}>
+                <box
+                  ref={(element: BoxRenderable) => (addRow = element)}
+                  flexGrow={1}
+                  minWidth={0}
+                  height={1}
+                  paddingLeft={1}
+                  paddingRight={1}
+                  flexDirection="row"
+                  justifyContent="center"
+                  backgroundColor={
+                    newTab() || addHovered() ? actionHovered() : tint(background(), actionHovered(), 0.5)
+                  }
+                  onMouseOver={() => setAddHovered(true)}
+                  onMouseOut={() => setAddHovered(false)}
+                  onMouseDown={(event: MouseEvent) => {
+                    didDrag = false
+                    setDragging(undefined)
+                    addPressed = event.button !== RIGHT_MOUSE_BUTTON
+                    if (addPressed) return
+                    if (!rail) return
+                    setContextMenu({ x: event.x, y: event.y })
+                    event.preventDefault()
+                    event.stopPropagation()
+                  }}
+                  onMouseUp={(event: MouseEvent) => {
+                    if (event.button === RIGHT_MOUSE_BUTTON || suppressClick || !addPressed) return
+                    addPressed = false
+                    event.stopPropagation()
+                    if (!newTab()) tabs.add?.()
+                  }}
+                  onMouseDragEnd={() => (addPressed = false)}
+                >
+                  <text
+                    fg={newTab() || addHovered() ? theme.text.base : theme.text.muted}
+                    wrapMode="none"
+                    selectable={false}
+                    attributes={newTab() ? TextAttributes.BOLD : undefined}
+                  >
+                    + New
+                  </text>
+                </box>
+              </Show>
+              <box
+                width={3}
+                height={1}
+                flexShrink={0}
+                flexDirection="row"
+                justifyContent="center"
+                backgroundColor={searchHovered() ? actionHovered() : tint(background(), actionHovered(), 0.5)}
+                onMouseOver={() => setSearchHovered(true)}
+                onMouseOut={() => setSearchHovered(false)}
+                onMouseUp={(event) => {
+                  if (event.button === RIGHT_MOUSE_BUTTON) return
+                  event.stopPropagation()
+                  triggerSearch()
+                }}
+              >
+                <text fg={searchHovered() ? theme.text.base : theme.text.muted} selectable={false}>
+                  ⌕
+                </text>
+              </box>
+            </box>
           </Show>
         </box>
       </scrollbox>
