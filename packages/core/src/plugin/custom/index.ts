@@ -6,6 +6,7 @@ import { CustomContextPlugin } from "./context.js"
 import { CustomDisableSessionMovePlugin } from "./disable-session-move.js"
 import { CustomPullRequestsPlugin } from "./pull-requests.js"
 import { CustomRetitlePlugin } from "./retitle.js"
+import { CustomSessionChildrenPlugin } from "./session-children.js"
 import { CustomSessionRootsPlugin } from "./session-roots.js"
 import { CustomShowPlugin } from "./show.js"
 import { CustomTabsPlugin } from "./tabs.js"
@@ -20,6 +21,7 @@ export const Plugins = [
   CustomContextPlugin.Plugin,
   CustomPullRequestsPlugin.Plugin,
   CustomDisableSessionMovePlugin.Plugin,
+  CustomSessionChildrenPlugin.Plugin,
   CustomSessionRootsPlugin.Plugin,
   CustomCancelHintsPlugin.Plugin,
   CustomTabsPlugin.Plugin,

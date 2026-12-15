@@ -8,6 +8,8 @@ import { CustomCancelHintsPlugin } from "@opencode/core/plugin/custom/cancel-hin
 import { CustomDisableSessionMovePlugin } from "@opencode/core/plugin/custom/disable-session-move"
 import { CustomShowPlugin } from "@opencode/core/plugin/custom/show"
 import { Svg } from "@opencode/core/plugin/custom/svg"
+import { Job } from "@opencode/core/job"
+import { CustomSessionChildrenPlugin } from "@opencode/core/plugin/custom/session-children"
 import { CustomSessionRootsPlugin } from "@opencode/core/plugin/custom/session-roots"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
@@ -391,6 +393,102 @@ describe("custom.tool.cancel-hints", () => {
       const content = finished.result.content
       yield* hooks.trigger("tool", "execute.after", finished)
       expect(finished.result.content).toEqual(content)
+    }),
+  )
+})
+
+describe("custom.tool.session-children", () => {
+  it.live("lists the descendant tree with running status and filters", () =>
+    Effect.gen(function* () {
+      const registry = yield* Tool.Service
+      const sessions = yield* Session.Service
+      const jobs = yield* Job.Service
+      const plugins = yield* host
+      const dir = yield* tmpdirScoped()
+      yield* CustomSessionChildrenPlugin.Plugin.effect(plugins)
+
+      const parent = yield* sessions.create({ location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }) })
+      const ci = yield* sessions.create({ parentID: parent.id, title: "CI watcher" })
+      const leaf = yield* sessions.create({ parentID: ci.id, title: "CI log parser" })
+      const idle = yield* sessions.create({ parentID: parent.id, title: "Old helper" })
+
+      const shell = yield* jobs.start({
+        id: "sh_ci_child",
+        type: "shell",
+        recovery: { kind: "shell", sessionID: leaf.id, shellID: "sh_ci", command: "gh run watch" },
+        background: true,
+        run: Effect.never,
+      })
+
+      const full = yield* executeTool(registry, {
+        sessionID: parent.id,
+        ...toolIdentity,
+        call: { type: "tool-call", id: "call-children-all", name: "opencode_session_children", input: {} },
+      })
+      expect(full).toMatchObject({
+        status: "completed",
+        output: {
+          parentID: parent.id,
+          children: expect.arrayContaining([
+            expect.objectContaining({
+              sessionID: ci.id,
+              parentID: parent.id,
+              depth: 1,
+              title: "CI watcher",
+              running: false,
+            }),
+            expect.objectContaining({
+              sessionID: leaf.id,
+              parentID: ci.id,
+              depth: 2,
+              title: "CI log parser",
+              running: true,
+            }),
+            expect.objectContaining({
+              sessionID: idle.id,
+              parentID: parent.id,
+              depth: 1,
+              title: "Old helper",
+              running: false,
+            }),
+          ]),
+        },
+      })
+
+      const runningOnly = yield* executeTool(registry, {
+        sessionID: parent.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-children-running",
+          name: "opencode_session_children",
+          input: { running: true },
+        },
+      })
+      expect(runningOnly).toMatchObject({
+        status: "completed",
+        output: {
+          parentID: parent.id,
+          children: [expect.objectContaining({ sessionID: leaf.id, depth: 2, running: true })],
+        },
+      })
+
+      const directOnly = yield* executeTool(registry, {
+        sessionID: parent.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-children-direct",
+          name: "opencode_session_children",
+          input: { recursive: false },
+        },
+      })
+      expect(
+        (directOnly as { output: { children: { sessionID: string }[] } }).output.children.map((c) => c.sessionID),
+      ).not.toContain(leaf.id)
+
+      if (shell.notificationID) yield* jobs.completeBackground(shell.notificationID)
+      yield* jobs.cancel(shell.id, { source: "user" })
     }),
   )
 })

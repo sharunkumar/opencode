@@ -204,6 +204,10 @@ The plugin `custom.tool.show` adds `show_image`, `show_video`, `show_svg`, and `
 
 `/undo`, a message's Revert, and `/redo` move the conversation only; the files a revert covers are left as they are. Pass `files: true` to `session.revert.stage` to restore them.
 
+## Session Children Tool
+
+The plugin `custom.tool.session-children` adds `opencode.session.children` (`tools.opencode.session.children(...)`). It lists child sessions (subagents) of the current or given session with their `sessionID`, `title`, `agent`, and `running` status (including children created via API outside the transcript).
+
 ## Quiet Subagent While Background Work Runs
 
 A subagent does not report back to its parent when it goes idle if it still has running background work (such as a background shell or nested subagent). Its subagent job stays running until the background work finishes and the child completes its final turn. Failures and user interruptions still report immediately.
