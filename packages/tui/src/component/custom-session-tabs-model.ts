@@ -50,12 +50,14 @@ export type SessionTabSections = {
   pinned: SessionTab[]
   active: SessionTab[]
   working: SessionTab[]
+  settled: SessionTab[]
 }
 
-/** Partitions tabs into T3-style Pinned, Active, and Working sections, sorted recent-first within Active/Working. */
+/** Partitions tabs into Pinned, Active, Working, and Settled sections, sorted recent-first within Active/Working/Settled. */
 export function partitionSessionTabs(input: {
   tabs: readonly SessionTab[]
   pinned: readonly string[]
+  settled?: readonly string[]
   isWorking: (sessionID: string) => boolean
   updatedAt: (sessionID: string) => number
   projectFilter?: string
@@ -63,6 +65,7 @@ export function partitionSessionTabs(input: {
 }): SessionTabSections {
   const index = new Map(input.tabs.map((tab, i) => [tab.sessionID, i]))
   const pinOrder = new Map(input.pinned.map((id, i) => [id, i]))
+  const settledOrder = new Map((input.settled ?? []).map((id, i) => [id, i]))
   const visible = input.projectFilter
     ? input.tabs.filter((tab) => input.projectOf?.(tab.sessionID) === input.projectFilter)
     : [...input.tabs]
@@ -70,8 +73,13 @@ export function partitionSessionTabs(input: {
   const pinned: SessionTab[] = []
   const active: SessionTab[] = []
   const working: SessionTab[] = []
+  const settled: SessionTab[] = []
 
   for (const tab of visible) {
+    if (settledOrder.has(tab.sessionID)) {
+      settled.push(tab)
+      continue
+    }
     if (pinOrder.has(tab.sessionID)) {
       pinned.push(tab)
       continue
@@ -92,8 +100,9 @@ export function partitionSessionTabs(input: {
   pinned.sort((a, b) => (pinOrder.get(a.sessionID) ?? 0) - (pinOrder.get(b.sessionID) ?? 0))
   active.sort(byRecent)
   working.sort(byRecent)
+  settled.sort((a, b) => (settledOrder.get(a.sessionID) ?? 0) - (settledOrder.get(b.sessionID) ?? 0))
 
-  return { pinned, active, working }
+  return { pinned, active, working, settled }
 }
 
 /** Two-character uppercase monogram for a project badge, e.g. "my-api" -> "MA", "t3code" -> "T3". */

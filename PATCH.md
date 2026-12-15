@@ -117,7 +117,7 @@ The expanded vertical rail (`packages/tui/src/component/custom-session-tabs.tsx`
 
 - **Top toolbar**: `⌕ Search`, `▽` inline project filter, and `+` new session button.
 - **Compact 1-line rows grouped by project**: Colored project headers group sessions within each section. Each 1-line row shows the status indicator, single-line truncated title (with rename shimmer and unread glow), and live relative age (`now`, `7m`, `2h`, `3d`; swaps to `✕` on hover for idle tabs).
-- **Lifecycle sections**: `PINNED` (persisted via TUI storage, toggled from the right-click menu), `ACTIVE` (recent-first), collapsible `WORKING (N)` (expanded by default; unpinned running/shell sessions that bubble to the top of `ACTIVE` when they finish, error, or need input), and collapsible `SETTLED (N)` (recently closed tabs with 1-click reopen).
+- **Lifecycle sections**: optional `PINNED` at the top (persisted via TUI storage, toggled from the right-click menu), main open threads grouped by project (active recent-first with working/shell tabs sunk to the bottom), and a bottom-docked `SETTLED` section (always open; middle-clicking or clicking `✕` settles a thread, clicking a settled thread views it without moving it back, and it automatically returns only if it starts working again; middle-click or `✕` in `SETTLED` closes it).
 
 ## Tab Shell Marker (TUI)
 

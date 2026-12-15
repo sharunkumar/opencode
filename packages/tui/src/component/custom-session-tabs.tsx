@@ -83,8 +83,7 @@ type TabContextMenuState = {
 
 type CustomTabsPrefs = {
   pinned: string[]
-  workingCollapsed: boolean
-  settledCollapsed: boolean
+  settled: string[]
 }
 
 type ContextController = ReturnType<typeof useSessionTabs>
@@ -221,7 +220,10 @@ function TabContextMenu(props: {
   state: TabContextMenuState
   tabs: CustomSessionTabsController
   pinned: boolean
+  settled: boolean
   onTogglePin: (sessionID: string) => void
+  onToggleSettle: (sessionID: string) => void
+  onCloseTab: (sessionID: string) => void
   onClose: () => void
 }) {
   const dimensions = useTerminalDimensions()
@@ -247,6 +249,10 @@ function TabContextMenu(props: {
               title: props.pinned ? "Unpin" : "Pin",
               run: () => props.onTogglePin(sessionID),
             },
+            {
+              title: props.settled ? "Move to Threads" : "Settle",
+              run: () => props.onToggleSettle(sessionID),
+            },
           ]
         : []),
       ...(sessionID && props.tabs.add ? [{ title: NEW_SESSION_TAB_TITLE, run: () => props.tabs.add?.() }] : []),
@@ -265,7 +271,7 @@ function TabContextMenu(props: {
                   .then(() => toast.show({ message: "Session ID copied to clipboard", variant: "info" }))
                   .catch(toast.error),
             },
-            { title: "Settle (Close)", run: () => props.tabs.close(sessionID) },
+            { title: "Close", run: () => props.onCloseTab(sessionID) },
           ]
         : []),
       ...(!sessionID && props.tabs.reopen
@@ -368,48 +374,64 @@ function createPrefs() {
   const storage = useStorageOptional()
   if (storage) {
     const [store, update] = storage.store<CustomTabsPrefs>("custom-tabs", {
-      initial: { pinned: [], workingCollapsed: false, settledCollapsed: true },
+      initial: { pinned: [], settled: [] },
       perServer: true,
     })
     return {
-      pinned: () => store.pinned,
-      workingCollapsed: () => store.workingCollapsed,
-      settledCollapsed: () => store.settledCollapsed,
+      pinned: () => store.pinned ?? [],
+      settled: () => store.settled ?? [],
       togglePin(sessionID: string) {
         void update((draft) => {
+          draft.pinned ??= []
+          draft.settled ??= []
           const i = draft.pinned.indexOf(sessionID)
-          if (i >= 0) draft.pinned.splice(i, 1)
-          else draft.pinned.push(sessionID)
+          if (i >= 0) {
+            draft.pinned.splice(i, 1)
+            return
+          }
+          const s = draft.settled.indexOf(sessionID)
+          if (s >= 0) draft.settled.splice(s, 1)
+          draft.pinned.push(sessionID)
         })
       },
-      toggleWorking() {
+      settle(sessionID: string) {
         void update((draft) => {
-          draft.workingCollapsed = !draft.workingCollapsed
+          draft.pinned ??= []
+          draft.settled ??= []
+          const p = draft.pinned.indexOf(sessionID)
+          if (p >= 0) draft.pinned.splice(p, 1)
+          if (!draft.settled.includes(sessionID)) draft.settled.unshift(sessionID)
         })
       },
-      toggleSettled() {
+      unsettle(sessionID: string) {
         void update((draft) => {
-          draft.settledCollapsed = !draft.settledCollapsed
+          draft.settled ??= []
+          const s = draft.settled.indexOf(sessionID)
+          if (s >= 0) draft.settled.splice(s, 1)
         })
       },
     }
   }
 
   const [pinned, setPinned] = createSignal<string[]>([])
-  const [workingCollapsed, setWorkingCollapsed] = createSignal(false)
-  const [settledCollapsed, setSettledCollapsed] = createSignal(true)
+  const [settled, setSettled] = createSignal<string[]>([])
   return {
     pinned,
-    workingCollapsed,
-    settledCollapsed,
+    settled,
     togglePin(sessionID: string) {
-      setPinned((list) => (list.includes(sessionID) ? list.filter((id) => id !== sessionID) : [...list, sessionID]))
+      if (pinned().includes(sessionID)) {
+        setPinned((list) => list.filter((id) => id !== sessionID))
+        return
+      }
+      setSettled((list) => list.filter((id) => id !== sessionID))
+      setPinned((list) => [...list, sessionID])
     },
-    toggleWorking() {
-      setWorkingCollapsed((v) => !v)
+    settle(sessionID: string) {
+      setPinned((list) => list.filter((id) => id !== sessionID))
+      setSettled((list) => (list.includes(sessionID) ? list : [sessionID, ...list]))
     },
-    toggleSettled() {
-      setSettledCollapsed((v) => !v)
+    unsettle(sessionID: string) {
+      setSettled((list) => list.filter((id) => id !== sessionID))
     },
   }
 }
@@ -565,15 +587,25 @@ export function CustomVerticalSessionTabs(
     if (active && !availableProjects().includes(active)) setProjectFilter(undefined)
   })
 
+  const isWorking = (sessionID: string) => {
+    const s = statuses().get(sessionID)
+    if (!s) return false
+    return Boolean(s.runs || (s.shell && !s.attention))
+  }
+
+  // Automatically bring a settled thread back to Threads if it starts working again.
+  createEffect(() => {
+    for (const id of prefs.settled()) {
+      if (isWorking(id)) prefs.unsettle(id)
+    }
+  })
+
   const sections = createMemo(() =>
     partitionSessionTabs({
       tabs: rawItems(),
       pinned: prefs.pinned(),
-      isWorking: (sessionID) => {
-        const s = statuses().get(sessionID)
-        if (!s) return false
-        return Boolean(s.runs || (s.shell && !s.attention))
-      },
+      settled: prefs.settled(),
+      isWorking,
       updatedAt,
       projectFilter: projectFilter(),
       projectOf: group,
@@ -582,12 +614,19 @@ export function CustomVerticalSessionTabs(
 
   const orderedVisible = createMemo(() => [...sections().pinned, ...sections().active, ...sections().working])
   const ordinalByID = createMemo(() => new Map(orderedVisible().map((tab, i) => [tab.sessionID, i])))
-  const settledTabs = createMemo(() => {
-    const closed = tabs.recentlyClosed?.() ?? []
-    const filter = projectFilter()
-    if (!filter) return closed.slice(0, 15)
-    return closed.filter((tab) => group(tab.sessionID) === filter).slice(0, 15)
-  })
+  const settledTabs = createMemo(() => sections().settled)
+
+  const settleTab = (sessionID: string) => {
+    const wasActive = activeID() === sessionID
+    const remaining = orderedVisible().filter((t) => t.sessionID !== sessionID)
+    prefs.settle(sessionID)
+    if (wasActive && remaining.length > 0) tabs.select(remaining[0].sessionID)
+  }
+
+  const closeTab = (sessionID: string) => {
+    prefs.unsettle(sessionID)
+    tabs.close(sessionID)
+  }
 
   const boxes = new Map<string, BoxRenderable>()
   let addRow: BoxRenderable | undefined
@@ -700,11 +739,10 @@ export function CustomVerticalSessionTabs(
         : tint(runningColor, theme.text.base, Math.max(numberIgnition.value().level, 0.35 * sweepLevel()))
     }
 
-    const innerWidth = () => Math.max(8, width() - 2)
     const indicatorWidth = () => (numbers() ? Math.max(2, String(orderedVisible().length).length) : 1)
     const rightText = () => (closable() ? "✕" : age())
     const rightWidth = () => (rightText() ? stringWidth(rightText()) + 1 : 0)
-    const titleWidth = () => Math.max(4, innerWidth() - indicatorWidth() - 1 - rightWidth())
+    const titleWidth = () => Math.max(4, width() - 1 - indicatorWidth() - 1 - rightWidth())
     const truncatedTitle = createMemo(() => Locale.truncateWidth(title(), titleWidth()))
     const titleParts = createMemo(() => Locale.graphemes(truncatedTitle()))
     const titleColor = (charIndex: number) => {
@@ -728,7 +766,7 @@ export function CustomVerticalSessionTabs(
           height={1}
           position="relative"
           flexDirection="row"
-          paddingLeft={1}
+          paddingLeft={0}
           paddingRight={1}
           backgroundColor={tabBackground()}
           onMouseOver={(event) => {
@@ -740,7 +778,7 @@ export function CustomVerticalSessionTabs(
             if (event.button === MIDDLE_MOUSE_BUTTON) {
               didDrag = false
               setDragging(undefined)
-              tabs.close(tab.sessionID)
+              settleTab(tab.sessionID)
               event.preventDefault()
               event.stopPropagation()
               return
@@ -835,7 +873,7 @@ export function CustomVerticalSessionTabs(
                 onMouseUp={(event) => {
                   if (event.button === RIGHT_MOUSE_BUTTON || suppressClick) return
                   event.stopPropagation()
-                  tabs.close(tab.sessionID)
+                  settleTab(tab.sessionID)
                 }}
               >
                 <text fg={theme.text.base} selectable={false}>
@@ -1318,63 +1356,102 @@ export function CustomVerticalSessionTabs(
               {renderGroupedList(sections().pinned)}
             </Show>
 
-            <Show when={sections().active.length > 0}>
-              {renderSectionHeader("ACTIVE", undefined, sections().pinned.length === 0)}
-              {renderGroupedList(sections().active)}
-            </Show>
-
-            <Show when={sections().working.length > 0}>
-              {renderSectionHeader(
-                `${prefs.workingCollapsed() ? "▸" : "▾"} WORKING (${sections().working.length})`,
-                prefs.toggleWorking,
-                sections().pinned.length === 0 && sections().active.length === 0,
-              )}
-              <Show when={!prefs.workingCollapsed()}>{renderGroupedList(sections().working)}</Show>
-            </Show>
-
-            <Show when={settledTabs().length > 0}>
-              {renderSectionHeader(
-                `${prefs.settledCollapsed() ? "▸" : "▾"} SETTLED (${settledTabs().length})`,
-                prefs.toggleSettled,
-              )}
-              <Show when={!prefs.settledCollapsed()}>
-                <For each={settledTabs()}>
-                  {(tab) => {
-                    const [rowHovered, setRowHovered] = createSignal(false)
-                    return (
-                      <box
-                        width="100%"
-                        height={1}
-                        paddingLeft={1}
-                        paddingRight={1}
-                        flexDirection="row"
-                        justifyContent="space-between"
-                        backgroundColor={rowHovered() ? actionHovered() : background()}
-                        onMouseOver={() => setRowHovered(true)}
-                        onMouseOut={() => setRowHovered(false)}
-                        onMouseUp={(event) => {
-                          if (event.button === RIGHT_MOUSE_BUTTON || suppressClick) return
-                          event.stopPropagation()
-                          tabs.reopen?.(tab.sessionID)
-                        }}
-                      >
-                        <text fg={rowHovered() ? theme.text.base : theme.text.muted} wrapMode="none" selectable={false}>
-                          {Locale.truncateWidth(tab.title || "Untitled session", Math.max(4, width() - 4))}
-                        </text>
-                        <Show when={rowHovered()}>
-                          <text fg={theme.text.muted} selectable={false}>
-                            ↩
-                          </text>
-                        </Show>
-                      </box>
-                    )
-                  }}
-                </For>
-              </Show>
+            <Show when={sections().active.length + sections().working.length > 0}>
+              <box flexDirection="column" width="100%" marginTop={sections().pinned.length > 0 ? 1 : 0}>
+                {renderGroupedList([...sections().active, ...sections().working])}
+              </box>
             </Show>
           </Show>
         </box>
       </scrollbox>
+
+      {/* Bottom-docked Settled section */}
+      <Show when={!compact() && settledTabs().length > 0}>
+        <box flexShrink={0} flexDirection="column" width="100%" paddingBottom={1}>
+          {renderSectionHeader("SETTLED")}
+          <For each={settledTabs().slice(0, 8)}>
+            {(tab) => {
+              const [rowHovered, setRowHovered] = createSignal(false)
+              const selected = () => activeID() === tab.sessionID
+              const title = () =>
+                (props.controller ? undefined : data?.session.get(tab.sessionID)?.title) ??
+                tab.title ??
+                "Untitled session"
+              return (
+                <box
+                  width="100%"
+                  height={1}
+                  paddingLeft={1}
+                  paddingRight={1}
+                  flexDirection="row"
+                  justifyContent="space-between"
+                  backgroundColor={
+                    selected()
+                      ? actionHovered()
+                      : rowHovered()
+                        ? tint(background(), actionHovered(), 0.6)
+                        : background()
+                  }
+                  onMouseOver={() => setRowHovered(true)}
+                  onMouseOut={() => setRowHovered(false)}
+                  onMouseDown={(event) => {
+                    if (event.button === MIDDLE_MOUSE_BUTTON) {
+                      didDrag = false
+                      setDragging(undefined)
+                      closeTab(tab.sessionID)
+                      event.preventDefault()
+                      event.stopPropagation()
+                      return
+                    }
+                    if (event.button === RIGHT_MOUSE_BUTTON) {
+                      didDrag = false
+                      setDragging(undefined)
+                      if (!rail) return
+                      setContextMenu({ x: event.x, y: event.y, sessionID: tab.sessionID, title: tab.title })
+                      event.preventDefault()
+                      event.stopPropagation()
+                      return
+                    }
+                  }}
+                  onMouseUp={(event) => {
+                    if (event.button === RIGHT_MOUSE_BUTTON || event.button === MIDDLE_MOUSE_BUTTON || suppressClick)
+                      return
+                    event.stopPropagation()
+                    tabs.select(tab.sessionID)
+                  }}
+                >
+                  <text
+                    fg={selected() || rowHovered() ? theme.text.base : theme.text.muted}
+                    wrapMode="none"
+                    selectable={false}
+                    attributes={selected() ? TextAttributes.BOLD : undefined}
+                  >
+                    {Locale.truncateWidth(title(), Math.max(4, width() - 4))}
+                  </text>
+                  <Show when={rowHovered()}>
+                    <box
+                      flexShrink={0}
+                      onMouseDown={(event) => {
+                        if (event.button === RIGHT_MOUSE_BUTTON) return
+                        event.stopPropagation()
+                      }}
+                      onMouseUp={(event) => {
+                        if (event.button === RIGHT_MOUSE_BUTTON) return
+                        event.stopPropagation()
+                        closeTab(tab.sessionID)
+                      }}
+                    >
+                      <text fg={theme.text.muted} selectable={false}>
+                        ✕
+                      </text>
+                    </box>
+                  </Show>
+                </box>
+              )
+            }}
+          </For>
+        </box>
+      </Show>
 
       {/* Compact rail hover tooltip */}
       <Show when={compact() && !dragging() && !contextMenu() && hovered()}>
@@ -1426,7 +1503,10 @@ export function CustomVerticalSessionTabs(
             state={state()}
             tabs={tabs}
             pinned={Boolean(state().sessionID && prefs.pinned().includes(state().sessionID!))}
+            settled={Boolean(state().sessionID && prefs.settled().includes(state().sessionID!))}
             onTogglePin={prefs.togglePin}
+            onToggleSettle={(id) => (prefs.settled().includes(id) ? prefs.unsettle(id) : settleTab(id))}
+            onCloseTab={closeTab}
             onClose={() => setContextMenu(undefined)}
           />
         )}
