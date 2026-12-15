@@ -328,6 +328,13 @@ AgentInfoMode {
 string_type!(AgentColor, "`Agent.Color`");
 
 literal_enum! {
+AgentInfoThinking {
+    Show => "show",
+    Hide => "hide",
+}
+}
+
+literal_enum! {
 /// `Permission.Effect`
 PermissionEffect {
     Allow => "allow",
@@ -363,6 +370,8 @@ pub struct AgentInfo {
     pub hidden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<AgentColor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<AgentInfoThinking>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steps: Option<i64>,
     pub permissions: PermissionRuleset,
@@ -13974,6 +13983,8 @@ pub struct ConfigEntryDocumentInfoAgentsValue {
     pub hidden: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<AgentInfoThinking>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steps: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

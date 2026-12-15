@@ -20,6 +20,7 @@ export class Info extends Schema.Class<Info>("Config.Agent")({
     Schema.catchDecoding(() => Effect.succeedNone),
     optional,
   ),
+  thinking: Schema.Literals(["show", "hide"]).pipe(optional),
   steps: PositiveInt.pipe(optional),
   disabled: Schema.Boolean.pipe(optional),
   permissions: Permission.Ruleset.pipe(optional),

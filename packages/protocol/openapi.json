@@ -20010,6 +20010,10 @@
           "color": {
             "$ref": "#/components/schemas/Agent.Color"
           },
+          "thinking": {
+            "type": "string",
+            "enum": ["show", "hide"]
+          },
           "steps": {
             "type": "integer",
             "maximum": 9007199254740991,
@@ -21222,6 +21226,10 @@
           "color": {
             "type": "string",
             "pattern": "^#[0-9a-fA-F]{6}$"
+          },
+          "thinking": {
+            "type": "string",
+            "enum": ["show", "hide"]
           },
           "steps": {
             "type": "integer",

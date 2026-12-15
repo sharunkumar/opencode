@@ -1047,6 +1047,7 @@ declare module "opencode:plugin" {
     mode: "subagent" | "primary" | "all"
     hidden: boolean
     color?: AgentColor
+    thinking?: "show" | "hide"
     steps?: number
     permissions: PermissionRuleset
   }
@@ -1338,6 +1339,7 @@ declare module "opencode:plugin" {
     mode?: "subagent" | "primary" | "all"
     hidden?: boolean
     color?: string
+    thinking?: "show" | "hide"
     steps?: number
     disabled?: boolean
     permissions?: PermissionRuleset

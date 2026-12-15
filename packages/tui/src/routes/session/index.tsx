@@ -301,7 +301,13 @@ export function Session(props: {
   renderer.prependListener("resize", windowTranscript)
   onCleanup(() => renderer.off("resize", windowTranscript))
   const dimensions = useTerminalDimensions()
-  const thinkingMode = createMemo<ThinkingMode>(() => config.session?.thinking ?? "hide")
+  const thinkingMode = (agent?: string): ThinkingMode => {
+    const agentID = agent ?? session()?.agent
+    const agentThinking = agentID
+      ? data.location.agent.list(location())?.find((item) => item.id === agentID)?.thinking
+      : undefined
+    return agentThinking ?? config.session?.thinking ?? "hide"
+  }
   const showScrollbar = createMemo(() => config.session?.scrollbar ?? false)
   const markdownMode = createMemo(() => config.session?.markdown ?? "rendered")
   const diffWrapMode = createMemo(() => config.diffs?.wrap ?? "word")

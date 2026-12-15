@@ -67,7 +67,7 @@ export function ReasoningPart(props: {
   const isDone = createMemo(
     () => props.part.time?.completed !== undefined || props.message.time.completed !== undefined,
   )
-  const inMinimal = createMemo(() => ctx.thinkingMode() === "hide")
+  const inMinimal = createMemo(() => ctx.thinkingMode(props.message.agent) === "hide")
   const duration = createMemo(() => {
     const end = props.part.time?.completed ?? props.message.time.completed
     const start = props.part.time?.created ?? props.message.time.created

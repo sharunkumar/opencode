@@ -2937,6 +2937,7 @@ export type ConfigEntry =
             mode?: "subagent" | "primary" | "all"
             hidden?: boolean
             color?: string
+            thinking?: "show" | "hide"
             steps?: number
             disabled?: boolean
             permissions?: PermissionRuleset
@@ -3301,6 +3302,7 @@ export type AgentInfo = {
   mode: "subagent" | "primary" | "all"
   hidden: boolean
   color?: AgentColor
+  thinking?: "show" | "hide"
   steps?: number
   permissions: PermissionRuleset
 }

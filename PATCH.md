@@ -71,6 +71,10 @@ The model picker shows a `Free` footer for each model with `cost.input === 0`. T
 
 Tab selects the next agent. Shift+Tab selects the previous agent. A colored list of agents shows for a short time. Click an agent in the list to select it.
 
+## Per-Agent Thinking Visibility (TUI)
+
+An agent can set `thinking: "show" | "hide"` in `opencode.json` (`agents.<id>.thinking`) or agent markdown frontmatter. It overrides `session.thinking` in the TUI for that agent's sessions and messages.
+
 ## Agent Colors (TUI)
 
 An agent without a `color` gets a stable color from its id.
