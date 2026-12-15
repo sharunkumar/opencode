@@ -111,21 +111,13 @@ The plugin `custom.tool.subagent.resume` starts a new subagent when the `session
 
 Session tabs are vertical by default in the TUI (`tabs.layout`) and in the desktop app (`appearance.tabLayout`).
 
-## Vertical Tab Title Wrapping (TUI)
+## Custom Vertical Sidebar (T3-Style, TUI)
 
-In the expanded vertical rail, a long tab title wraps onto more rows, and the tab grows to fit. The compact rail and the project line crop the text.
+The expanded vertical rail (`packages/tui/src/component/custom-session-tabs.tsx`) replaces upstream's vertical tab list with a T3 Code–style sidebar while leaving upstream's `session-tabs.tsx` untouched for horizontal tabs:
 
-## Vertical Tab Close Mark (TUI)
-
-In the expanded vertical rail, hover over an idle tab to change its `•` to `✕`. Click the `✕` to close the tab. Horizontal tabs keep the close button of upstream.
-
-## Vertical Tab Project Groups (TUI)
-
-The expanded vertical rail groups tabs under project headers. It nests child sessions under their parent tab. You cannot reorder tabs by hand while `tabs.layout` is vertical.
-
-## Vertical Tab Compact Layout (TUI)
-
-In the expanded vertical rail, a tab shows a second line only when it has a worktree branch. Tabs of one project group have no gap between them. Idle tabs show `•`.
+- **Top toolbar**: `⌕ Search`, `▽` inline project filter, and `+` new session button.
+- **Compact 1-line rows grouped by project**: Colored project headers group sessions within each section. Each 1-line row shows the status indicator, single-line truncated title (with rename shimmer and unread glow), and live relative age (`now`, `7m`, `2h`, `3d`; swaps to `✕` on hover for idle tabs).
+- **Lifecycle sections**: `PINNED` (persisted via TUI storage, toggled from the right-click menu), `ACTIVE` (recent-first), collapsible `WORKING (N)` (expanded by default; unpinned running/shell sessions that bubble to the top of `ACTIVE` when they finish, error, or need input), and collapsible `SETTLED (N)` (recently closed tabs with 1-click reopen).
 
 ## Tab Shell Marker (TUI)
 

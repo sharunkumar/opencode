@@ -14,6 +14,7 @@ import { useSessionTabs } from "../context/session-tabs"
 import { useData } from "../context/data"
 import { useClipboard } from "../context/clipboard"
 import { useTheme } from "../context/theme"
+import { useStorageOptional } from "../context/storage"
 import {
   NEW_SESSION_TAB_TITLE,
   sessionTabComplete,
@@ -25,10 +26,10 @@ import { createAnimatable, tween } from "../ui/animation"
 import { Locale } from "../util/locale"
 import { TabPulse, unreadGlowIntensity } from "./tab-pulse"
 import { tint } from "../theme/color"
+import { providerColor } from "../theme/provider-color"
 import { SESSION_SIDEBAR_WIDTH, SESSION_TABS_COMPACT_BREAKPOINT } from "../ui/layout"
 import { projectName } from "../util/project"
 import { stringWidth } from "../util/string-width"
-import { marqueeOverflows } from "../util/marquee"
 import { useDialog } from "../ui/dialog"
 import { useToast } from "../ui/toast"
 import { DialogSessionRename } from "./dialog-session-rename"
@@ -39,7 +40,6 @@ import "./title-shimmer"
 import {
   createTabMarquee,
   EMPTY_SESSION_TAB_STATUS,
-  fadeTitleColor,
   TAB_SPINNERS,
   TAB_UNREAD_MARKERS,
   type SessionTabsController,
@@ -47,11 +47,32 @@ import {
   type TabSpinner,
   type TabUnreadMarker,
 } from "./session-tabs"
+import {
+  formatRelativeAge,
+  groupSessionTabs,
+  openSessionDescendants,
+  partitionSessionTabs,
+  projectBadge,
+  sessionTabChildren,
+  type SessionTabChild,
+  type SessionTabSections,
+} from "./custom-session-tabs-model"
 
-const FADE_WIDTH = 4
+export {
+  formatRelativeAge,
+  groupSessionTabs,
+  openSessionDescendants,
+  partitionSessionTabs,
+  projectBadge,
+  sessionTabChildren,
+  type SessionTabChild,
+  type SessionTabSections,
+}
+
 const CONTEXT_MENU_WIDTH = 20
 const MIDDLE_MOUSE_BUTTON = 1
 const RIGHT_MOUSE_BUTTON = 2
+const AGE_TICK_MS = 30_000
 
 type TabContextMenuState = {
   x: number
@@ -60,50 +81,10 @@ type TabContextMenuState = {
   title?: string
 }
 
-export type SessionTabChild = { sessionID: string; prefix: string }
-
-/** Keeps each group's tabs contiguous, ordering groups by their first tab and tabs by their stored order. */
-export function groupSessionTabs(tabs: SessionTab[], groupOf: (sessionID: string) => string | undefined) {
-  return [...Map.groupBy(tabs, (tab) => groupOf(tab.sessionID) ?? "").values()].flat()
-}
-
-/** Sessions that are open, plus ancestors needed to reach them from the root. */
-export function openSessionDescendants<T extends { id: string; parentID?: string }>(
-  rootID: string,
-  sessions: readonly T[],
-  open: (session: T) => boolean,
-) {
-  const byID = new Map(sessions.map((session) => [session.id, session]))
-  const keep = new Set<string>()
-  for (const session of sessions) {
-    if (!open(session)) continue
-    let current: string | undefined = session.id
-    while (current && current !== rootID) {
-      if (!keep.add(current)) break
-      current = byID.get(current)?.parentID
-    }
-  }
-  return sessions.filter((session) => session.id === rootID || keep.has(session.id))
-}
-
-/** Descendants of a tab's root session in creation order, with tree-guide prefixes such as "│  └─ ". */
-export function sessionTabChildren(
-  rootID: string,
-  sessions: readonly { id: string; parentID?: string; created: number }[],
-) {
-  const byParent = Map.groupBy(
-    sessions.filter((session) => session.parentID).toSorted((a, b) => a.created - b.created),
-    (session) => session.parentID,
-  )
-  const walk = (parentID: string, indent: string): SessionTabChild[] =>
-    (byParent.get(parentID) ?? []).flatMap((child, index, siblings) => {
-      const last = index === siblings.length - 1
-      return [
-        { sessionID: child.id, prefix: indent + (last ? "└─ " : "├─ ") },
-        ...walk(child.id, indent + (last ? "   " : "│  ")),
-      ]
-    })
-  return walk(rootID, "")
+type CustomTabsPrefs = {
+  pinned: string[]
+  workingCollapsed: boolean
+  settledCollapsed: boolean
 }
 
 type ContextController = ReturnType<typeof useSessionTabs>
@@ -119,6 +100,8 @@ export const EMPTY_CUSTOM_SESSION_TAB_STATUS: CustomSessionTabsStatus = {
 
 export type CustomSessionTabsController = Omit<SessionTabsController, "status"> & {
   group?: (sessionID: string) => string | undefined
+  branch?: (sessionID: string) => { name?: string; worktree?: boolean } | undefined
+  updatedAt?: (sessionID: string) => number | undefined
   children?: (sessionID: string) => SessionTabChild[]
   viewing?: ContextController["viewing"]
   selectChild?: ContextController["selectChild"]
@@ -188,12 +171,11 @@ function TabIndicator(props: {
   }
   return (
     <box
-      width={props.width + (props.centered ? 0 : 1)}
-      height={props.centered ? 1 : undefined}
+      width={props.width}
+      height={1}
       flexShrink={0}
       flexDirection="row"
       justifyContent={props.centered ? "center" : "flex-end"}
-      paddingRight={props.centered ? 0 : 1}
     >
       <Show
         when={runs() && props.animations && !props.numbers}
@@ -235,7 +217,13 @@ function createNumberIgnition(runs: () => boolean, prompt: () => number, animati
   return ignition
 }
 
-function TabContextMenu(props: { state: TabContextMenuState; tabs: CustomSessionTabsController; onClose: () => void }) {
+function TabContextMenu(props: {
+  state: TabContextMenuState
+  tabs: CustomSessionTabsController
+  pinned: boolean
+  onTogglePin: (sessionID: string) => void
+  onClose: () => void
+}) {
   const dimensions = useTerminalDimensions()
   const theme = useTheme()
   const background = () => theme.background.raised.base
@@ -253,6 +241,14 @@ function TabContextMenu(props: { state: TabContextMenuState; tabs: CustomSession
     const title = props.state.title
     const closed = (props.tabs.recentlyClosed?.() ?? []).slice(0, 10)
     return [
+      ...(sessionID
+        ? [
+            {
+              title: props.pinned ? "Unpin" : "Pin",
+              run: () => props.onTogglePin(sessionID),
+            },
+          ]
+        : []),
       ...(sessionID && props.tabs.add ? [{ title: NEW_SESSION_TAB_TITLE, run: () => props.tabs.add?.() }] : []),
       ...(sessionID
         ? [
@@ -269,17 +265,17 @@ function TabContextMenu(props: { state: TabContextMenuState; tabs: CustomSession
                   .then(() => toast.show({ message: "Session ID copied to clipboard", variant: "info" }))
                   .catch(toast.error),
             },
-            { title: "Close", run: () => props.tabs.close(sessionID) },
+            { title: "Settle (Close)", run: () => props.tabs.close(sessionID) },
           ]
         : []),
       ...(!sessionID && props.tabs.reopen
         ? [
-            { title: "Recently closed tabs" },
+            { title: "Settled tabs" },
             ...closed.map((tab) => ({
               title: tab.title || "Untitled session",
               run: () => props.tabs.reopen?.(tab.sessionID),
             })),
-            ...(closed.length === 0 ? [{ title: "No recently closed tabs" }] : []),
+            ...(closed.length === 0 ? [{ title: "No settled tabs" }] : []),
           ]
         : []),
     ]
@@ -368,6 +364,56 @@ function TabContextMenu(props: { state: TabContextMenuState; tabs: CustomSession
   )
 }
 
+function createPrefs() {
+  const storage = useStorageOptional()
+  if (storage) {
+    const [store, update] = storage.store<CustomTabsPrefs>("custom-tabs", {
+      initial: { pinned: [], workingCollapsed: false, settledCollapsed: true },
+      perServer: true,
+    })
+    return {
+      pinned: () => store.pinned,
+      workingCollapsed: () => store.workingCollapsed,
+      settledCollapsed: () => store.settledCollapsed,
+      togglePin(sessionID: string) {
+        void update((draft) => {
+          const i = draft.pinned.indexOf(sessionID)
+          if (i >= 0) draft.pinned.splice(i, 1)
+          else draft.pinned.push(sessionID)
+        })
+      },
+      toggleWorking() {
+        void update((draft) => {
+          draft.workingCollapsed = !draft.workingCollapsed
+        })
+      },
+      toggleSettled() {
+        void update((draft) => {
+          draft.settledCollapsed = !draft.settledCollapsed
+        })
+      },
+    }
+  }
+
+  const [pinned, setPinned] = createSignal<string[]>([])
+  const [workingCollapsed, setWorkingCollapsed] = createSignal(false)
+  const [settledCollapsed, setSettledCollapsed] = createSignal(true)
+  return {
+    pinned,
+    workingCollapsed,
+    settledCollapsed,
+    togglePin(sessionID: string) {
+      setPinned((list) => (list.includes(sessionID) ? list.filter((id) => id !== sessionID) : [...list, sessionID]))
+    },
+    toggleWorking() {
+      setWorkingCollapsed((v) => !v)
+    },
+    toggleSettled() {
+      setSettledCollapsed((v) => !v)
+    },
+  }
+}
+
 export function CustomVerticalSessionTabs(
   props: {
     controller?: CustomSessionTabsController
@@ -376,10 +422,12 @@ export function CustomVerticalSessionTabs(
     unreadMarker?: TabUnreadMarker
     indicators?: "status" | "numbers"
     width?: number
+    now?: () => number
   } = {},
 ) {
   const tabs: CustomSessionTabsController = props.controller ?? useSessionTabs()
   const data = props.controller ? undefined : useData()
+  const keymap = Keymap.use()
   const dimensions = useTerminalDimensions()
   const renderer = useRenderer()
   const theme = useTheme()
@@ -396,9 +444,20 @@ export function CustomVerticalSessionTabs(
   const unreadColor = () => theme.hue.accent[200]
   const activeNumber = () => theme.hue.interactive[200]
   const idleNumber = () => tint(theme.text.formfield.base, background(), 0.55)
-  const separatorUpperPulseColor = createMemo(() => tint(background(), theme.text.base, 0.04))
-  const separatorLowerPulseColor = createMemo(() => tint(background(), theme.text.base, 0.05))
+
+  const prefs = createPrefs()
+  const [projectFilter, setProjectFilter] = createSignal<string>()
+  const [filterOpen, setFilterOpen] = createSignal(false)
+  const [searchHovered, setSearchHovered] = createSignal(false)
+  const [filterHovered, setFilterHovered] = createSignal(false)
   const [addHovered, setAddHovered] = createSignal(false)
+  const [now, setNow] = createSignal(props.now ? props.now() : Date.now())
+  if (!props.now) {
+    const timer = setInterval(() => setNow(Date.now()), AGE_TICK_MS)
+    onCleanup(() => clearInterval(timer))
+  }
+  const currentNow = () => (props.now ? props.now() : now())
+
   const marquee = createTabMarquee(animations)
   const hovered = marquee.hovered
   createEffect(() => {
@@ -407,7 +466,16 @@ export function CustomVerticalSessionTabs(
   })
   const [hoverY, setHoverY] = createSignal(0)
   const [scrollTop, setScrollTop] = createSignal(0)
-  const detail = (sessionID: string, includeProject = true) => {
+  const [dragging, setDragging] = createSignal<string>()
+  const [contextMenu, setContextMenu] = createSignal<TabContextMenuState>()
+
+  const group = (sessionID: string) => {
+    const fixture = tabs.group?.(sessionID)
+    if (fixture !== undefined) return fixture
+    const session = data?.session.get(sessionID)
+    return session ? projectName(data?.project.get(session.projectID), session.location.directory) : undefined
+  }
+  const detail = (sessionID: string) => {
     const fixture = tabs.detail?.(sessionID)
     if (fixture !== undefined) return fixture
     const session = data?.session.get(sessionID)
@@ -415,19 +483,17 @@ export function CustomVerticalSessionTabs(
     const vcs = session ? data?.location.vcs.info(session.location) : undefined
     const location = session ? data?.location.info(session.location) : undefined
     return sessionTabDetail(
-      (includeProject ? projectName(project, session?.location.directory) : undefined) ?? "",
+      projectName(project, session?.location.directory) ?? "",
       vcs?.branch.current,
       vcs?.branch.default,
       !!location && location.project.directory !== location.project.canonical,
     )
   }
-  const [dragging, setDragging] = createSignal<string>()
-  const [contextMenu, setContextMenu] = createSignal<TabContextMenuState>()
-  const group = (sessionID: string) => {
-    const fixture = tabs.group?.(sessionID)
+  const updatedAt = (sessionID: string) => {
+    const fixture = tabs.updatedAt?.(sessionID)
     if (fixture !== undefined) return fixture
     const session = data?.session.get(sessionID)
-    return session ? projectName(data?.project.get(session.projectID), session.location.directory) : undefined
+    return session?.time.updated ?? session?.time.created ?? 0
   }
   const hasRunningShell = (sessionID: string) => {
     const fixture = tabs.childShell?.(sessionID)
@@ -456,27 +522,15 @@ export function CustomVerticalSessionTabs(
       }),
     )
   }
+
   const newTab = () => tabs.newTab?.() ?? false
   const activeID = createMemo(() => (newTab() ? undefined : tabs.current()))
-  const items = () => tabs.tabs()
-  const boxes = new Map<string, BoxRenderable>()
-  let addRow: BoxRenderable | undefined
-  const highlightColor = createMemo(() => tint(background(), actionHovered(), actionHovered().a))
-  const highlighted = (sessionID: string | undefined) =>
-    sessionID !== undefined && (activeID() === sessionID || hovered() === sessionID || dragging() === sessionID)
-  const addHighlighted = () => newTab() || addHovered()
-  const belowHighlighted = createMemo(() => {
-    const tab = items()[Math.floor(scrollTop() / 2)]
-    return tab ? highlighted(tab.sessionID) : addHighlighted()
-  })
-  createEffect(() => {
-    const active = marquee.active()
-    if (active && !items().some((tab) => tab.sessionID === active)) marquee.reset()
-  })
+  const rawItems = () => tabs.tabs()
+
   const statuses = createMemo(
     () =>
       new Map(
-        items().map((tab) => {
+        rawItems().map((tab) => {
           const status = tabs.status(tab.sessionID)
           return [
             tab.sessionID,
@@ -493,6 +547,63 @@ export function CustomVerticalSessionTabs(
       ),
   )
   const itemStatus = (tab: SessionTab) => statuses().get(tab.sessionID)!
+
+  const availableProjects = createMemo(() => {
+    const seen = new Set<string>()
+    const list: string[] = []
+    for (const tab of rawItems()) {
+      const name = group(tab.sessionID)
+      if (!name || seen.has(name)) continue
+      seen.add(name)
+      list.push(name)
+    }
+    return list
+  })
+
+  createEffect(() => {
+    const active = projectFilter()
+    if (active && !availableProjects().includes(active)) setProjectFilter(undefined)
+  })
+
+  const sections = createMemo(() =>
+    partitionSessionTabs({
+      tabs: rawItems(),
+      pinned: prefs.pinned(),
+      isWorking: (sessionID) => {
+        const s = statuses().get(sessionID)
+        if (!s) return false
+        return Boolean(s.runs || (s.shell && !s.attention))
+      },
+      updatedAt,
+      projectFilter: projectFilter(),
+      projectOf: group,
+    }),
+  )
+
+  const orderedVisible = createMemo(() => [...sections().pinned, ...sections().active, ...sections().working])
+  const ordinalByID = createMemo(() => new Map(orderedVisible().map((tab, i) => [tab.sessionID, i])))
+  const settledTabs = createMemo(() => {
+    const closed = tabs.recentlyClosed?.() ?? []
+    const filter = projectFilter()
+    if (!filter) return closed.slice(0, 15)
+    return closed.filter((tab) => group(tab.sessionID) === filter).slice(0, 15)
+  })
+
+  const boxes = new Map<string, BoxRenderable>()
+  let addRow: BoxRenderable | undefined
+  const highlightColor = createMemo(() => tint(background(), actionHovered(), actionHovered().a))
+  const highlighted = (sessionID: string | undefined) =>
+    sessionID !== undefined && (activeID() === sessionID || hovered() === sessionID || dragging() === sessionID)
+  const addHighlighted = () => newTab() || addHovered()
+  const belowHighlighted = createMemo(() => {
+    const tab = orderedVisible()[Math.floor(scrollTop() / 2)]
+    return tab ? highlighted(tab.sessionID) : addHighlighted()
+  })
+  createEffect(() => {
+    const active = marquee.active()
+    if (active && !rawItems().some((tab) => tab.sessionID === active)) marquee.reset()
+  })
+
   let rail: { screenX: number; screenY: number } | undefined
   let scroll: ScrollBoxRenderable | undefined
   const updateScroll = () => setScrollTop(scroll?.scrollTop ?? 0)
@@ -504,11 +615,11 @@ export function CustomVerticalSessionTabs(
   createEffect(() => {
     if (!scroll) return
     dimensions()
-    const index = newTab() ? items().length : items().findIndex((tab) => tab.sessionID === activeID())
-    if (index === -1) return
+    const id = activeID()
+    if (!id && !newTab()) return
     const reveal = () => {
       if (!scroll) return
-      const box = newTab() ? addRow : boxes.get(activeID()!)
+      const box = newTab() ? addRow : boxes.get(id!)
       if (!box) return
       const top = box.screenY - scroll.content.screenY - (compact() ? 1 : 0)
       const height = compact() ? 3 : box.height
@@ -529,6 +640,306 @@ export function CustomVerticalSessionTabs(
     setDragging(undefined)
     tabs.select(source)
   }
+
+  const triggerSearch = () => (tabs.search ? tabs.search() : keymap.dispatch("session.list"))
+
+  const renderExpandedCard = (tab: SessionTab) => {
+    const index = () => ordinalByID().get(tab.sessionID) ?? 0
+    const selected = () => activeID() === tab.sessionID
+    const status = createMemo(() => itemStatus(tab))
+    const closable = () =>
+      hovered() === tab.sessionID && !numbers() && !status().busy && !status().attention && !status().unread
+    const [sweepLevel, setSweepLevel] = createSignal(0)
+    const session = createMemo(() => data?.session.get(tab.sessionID))
+    const title = () => (props.controller ? undefined : session()?.title) ?? tab.title ?? "Untitled session"
+    const age = createMemo(() => formatRelativeAge(updatedAt(tab.sessionID), currentNow()))
+    const childRows = createMemo(() => children(tab.sessionID))
+
+    const tabBackground = createMemo(() => {
+      if (selected()) return actionHovered()
+      if (hovered() === tab.sessionID || dragging() === tab.sessionID) return tint(background(), actionHovered(), 0.6)
+      return background()
+    })
+    const pulseBackground = createMemo(() => tint(background(), tabBackground(), tabBackground().a))
+    const runs = () => status().runs
+    const numberIgnition = createNumberIgnition(runs, () => status().promptPulse, animations)
+    const foreground = () => {
+      if (hovered() === tab.sessionID) return theme.text.base
+      return selected() ? theme.text.base : theme.text.muted
+    }
+    const complete = () => status().complete
+    let lastGlowHue: RGBA | undefined
+    const glowHue = () => {
+      const feedback = tabFeedbackColor(status(), theme)
+      if (feedback) return (lastGlowHue = feedback)
+      if (status().unread !== undefined) return (lastGlowHue = unreadColor())
+      return lastGlowHue ?? unreadColor()
+    }
+    const pulseColor = createMemo(() => tint(pulseBackground(), theme.text.base, 0.22))
+    const flashColor = createMemo(() => tint(pulseBackground(), theme.text.base, 0.65))
+    const glowLevel = createGlowLevel(() => selected() && Boolean(status().attention), animations)
+    const glowColor = createMemo(() => tint(pulseBackground(), glowHue(), 0.45 * glowLevel()))
+    const glows = () => status().glows
+    const titleGlow = createAnimatable({ level: 0 }, { enabled: animations, transition: tween({ duration: 0.4 }) })
+    createEffect(() => titleGlow.animate({ level: glows() ? 1 : 0 }))
+    const numberGlow = createAnimatable({ level: 0 }, { enabled: animations, transition: tween({ duration: 0.4 }) })
+    createEffect(() =>
+      numberGlow.animate({
+        level: status().attention || status().unread === "error" || complete() ? 1 : 0,
+      }),
+    )
+    const indicatorColor = () => {
+      const baseColor =
+        hovered() === tab.sessionID && !selected()
+          ? foreground()
+          : tint(idleNumber(), tint(theme.text.base, pulseBackground(), 0.25), Number(selected()))
+      const color = tabFeedbackColor(status(), theme) ?? tint(baseColor, glowHue(), numberGlow.value().level)
+      const runningColor = runs() ? activeNumber() : color
+      return sweepLevel() === 0
+        ? tint(runningColor, theme.text.base, numberIgnition.value().level)
+        : tint(runningColor, theme.text.base, Math.max(numberIgnition.value().level, 0.35 * sweepLevel()))
+    }
+
+    const innerWidth = () => Math.max(8, width() - 2)
+    const indicatorWidth = () => (numbers() ? Math.max(2, String(orderedVisible().length).length) : 1)
+    const rightText = () => (closable() ? "✕" : age())
+    const rightWidth = () => (rightText() ? stringWidth(rightText()) + 1 : 0)
+    const titleWidth = () => Math.max(4, innerWidth() - indicatorWidth() - 1 - rightWidth())
+    const truncatedTitle = createMemo(() => Locale.truncateWidth(title(), titleWidth()))
+    const titleParts = createMemo(() => Locale.graphemes(truncatedTitle()))
+    const titleColor = (charIndex: number) => {
+      const level = titleGlow.value().level
+      return level === 0 ? foreground() : glowTextColor(foreground(), glowColor(), charIndex, titleWidth(), level)
+    }
+
+    const indicatorStatus = createMemo(() =>
+      childRows().some((child) => hasRunningShell(child.sessionID))
+        ? { ...status(), shell: hasRunningShell(tab.sessionID) }
+        : status(),
+    )
+
+    onCleanup(() => boxes.delete(tab.sessionID))
+
+    return (
+      <box flexDirection="column" width="100%">
+        <box
+          ref={(element: BoxRenderable) => boxes.set(tab.sessionID, element)}
+          width="100%"
+          height={1}
+          position="relative"
+          flexDirection="row"
+          paddingLeft={1}
+          paddingRight={1}
+          backgroundColor={tabBackground()}
+          onMouseOver={(event) => {
+            setHoverY(event.y)
+            marquee.enter(tab.sessionID, title(), Infinity)
+          }}
+          onMouseOut={() => marquee.leave(tab.sessionID)}
+          onMouseDown={(event) => {
+            if (event.button === MIDDLE_MOUSE_BUTTON) {
+              didDrag = false
+              setDragging(undefined)
+              tabs.close(tab.sessionID)
+              event.preventDefault()
+              event.stopPropagation()
+              return
+            }
+            if (event.button === RIGHT_MOUSE_BUTTON) {
+              didDrag = false
+              setDragging(undefined)
+              if (!rail) return
+              setContextMenu({
+                x: event.x,
+                y: event.y,
+                sessionID: tab.sessionID,
+                title: tab.title,
+              })
+              event.preventDefault()
+              event.stopPropagation()
+              return
+            }
+            didDrag = false
+            marquee.enter(tab.sessionID, title(), Infinity)
+            setDragging(tab.sessionID)
+          }}
+        >
+          <TabPulse
+            enabled={animations()}
+            active={runs()}
+            promptPulse={status().promptPulse}
+            complete={complete() && !status().attention}
+            glow={glows()}
+            color={pulseColor()}
+            glowColor={glowColor()}
+            flashColor={flashColor()}
+            flashTail={8}
+            completionColor={glowColor()}
+            backgroundColor={pulseBackground()}
+            onLevel={setSweepLevel}
+          />
+          <box zIndex={1} width="100%" flexDirection="row" justifyContent="space-between">
+            <box flexDirection="row" flexGrow={1} minWidth={0}>
+              <TabIndicator
+                status={indicatorStatus()}
+                label={sessionTabNumberLabel(index())}
+                idleLabel=""
+                width={indicatorWidth()}
+                color={indicatorColor()}
+                unreadColor={tabFeedbackColor(status(), theme) ?? unreadColor()}
+                backgroundColor={pulseBackground()}
+                flashColor={theme.text.base}
+                animations={animations()}
+                numbers={numbers()}
+                spinner={props.spinner}
+                unreadMarker={props.unreadMarker}
+                attributes={selected() ? TextAttributes.BOLD : undefined}
+              />
+              <text selectable={false}> </text>
+              <title_shimmer
+                width={titleWidth()}
+                fg={foreground()}
+                rename={{ pending: status().renaming, title: truncatedTitle() }}
+                enabled={animations()}
+                backdrop={pulseBackground()}
+                wrapMode="none"
+                selectable={false}
+                attributes={
+                  status().renaming && !animations() ? TextAttributes.DIM : selected() ? TextAttributes.BOLD : undefined
+                }
+              >
+                <Show when={titleGlow.value().level > 0} fallback={truncatedTitle()}>
+                  <Index each={titleParts()}>
+                    {(part, charIndex) => <span style={{ fg: titleColor(charIndex) }}>{part()}</span>}
+                  </Index>
+                </Show>
+              </title_shimmer>
+            </box>
+            <Show
+              when={closable()}
+              fallback={
+                <Show when={age()}>
+                  <text fg={theme.text.muted} wrapMode="none" selectable={false}>
+                    {" " + age()}
+                  </text>
+                </Show>
+              }
+            >
+              <box
+                flexShrink={0}
+                onMouseDown={(event) => {
+                  if (event.button === RIGHT_MOUSE_BUTTON) return
+                  didDrag = false
+                  event.stopPropagation()
+                }}
+                onMouseUp={(event) => {
+                  if (event.button === RIGHT_MOUSE_BUTTON || suppressClick) return
+                  event.stopPropagation()
+                  tabs.close(tab.sessionID)
+                }}
+              >
+                <text fg={theme.text.base} selectable={false}>
+                  {" ✕"}
+                </text>
+              </box>
+            </Show>
+          </box>
+        </box>
+
+        {/* Subagent rows */}
+        <For each={childRows()}>
+          {(child) => {
+            const viewing = () => tabs.viewing?.() === child.sessionID
+            const childShell = () => hasRunningShell(child.sessionID)
+            const childTitle = () =>
+              tabs.childTitle?.(child.sessionID) ?? data?.session.get(child.sessionID)?.title ?? "Untitled session"
+            return (
+              <box
+                width="100%"
+                height={1}
+                flexDirection="row"
+                paddingLeft={childShell() ? 1 : 3}
+                paddingRight={1}
+                backgroundColor={viewing() ? actionHovered() : background()}
+                onMouseUp={(event) => {
+                  if (event.button === RIGHT_MOUSE_BUTTON || suppressClick) return
+                  tabs.selectChild?.(child.sessionID)
+                }}
+              >
+                <Show when={childShell()}>
+                  <text fg={viewing() ? theme.text.base : theme.text.muted} selectable={false}>
+                    {"$ "}
+                  </text>
+                </Show>
+                <text
+                  fg={viewing() ? theme.text.base : theme.text.muted}
+                  wrapMode="none"
+                  selectable={false}
+                  attributes={viewing() ? TextAttributes.BOLD : undefined}
+                >
+                  {Locale.truncateWidth(child.prefix + childTitle(), Math.max(4, width() - 4))}
+                </text>
+              </box>
+            )
+          }}
+        </For>
+      </box>
+    )
+  }
+
+  const renderGroupedList = (list: SessionTab[]) => {
+    const grouped = groupSessionTabs(list, group)
+    return (
+      <For each={grouped}>
+        {(tab, idx) => {
+          const label = () => group(tab.sessionID)
+          const showHeader = () => {
+            const currentLabel = label()
+            if (!currentLabel) return false
+            const prev = grouped[idx() - 1]
+            return currentLabel !== (prev ? group(prev.sessionID) : undefined)
+          }
+          return (
+            <box flexDirection="column" width="100%">
+              <Show when={showHeader()}>
+                <box width="100%" height={1} paddingLeft={1} paddingRight={1} marginTop={idx() > 0 ? 1 : 0}>
+                  <text
+                    fg={providerColor(theme, label()!)}
+                    wrapMode="none"
+                    selectable={false}
+                    attributes={TextAttributes.BOLD}
+                  >
+                    {Locale.truncateWidth(label()!, Math.max(4, width() - 2))}
+                  </text>
+                </box>
+              </Show>
+              {renderExpandedCard(tab)}
+            </box>
+          )
+        }}
+      </For>
+    )
+  }
+
+  const renderSectionHeader = (label: string, onClick?: () => void, first = false) => (
+    <box
+      width="100%"
+      height={1}
+      paddingLeft={1}
+      paddingRight={1}
+      marginTop={first ? 0 : 1}
+      flexDirection="row"
+      onMouseUp={(event) => {
+        if (event.button === RIGHT_MOUSE_BUTTON || !onClick) return
+        event.stopPropagation()
+        onClick()
+      }}
+    >
+      <text fg={theme.text.muted} wrapMode="none" selectable={false} attributes={TextAttributes.BOLD}>
+        {Locale.truncateWidth(label, Math.max(4, width() - 2))}
+      </text>
+    </box>
+  )
 
   return (
     <box
@@ -553,9 +964,171 @@ export function CustomVerticalSessionTabs(
       }}
       onMouseDragEnd={release}
     >
+      {/* Compact rail controls */}
       <Show when={compact()}>
         <SessionTabsRailControls width={width()} tabs={tabs} belowHighlighted={belowHighlighted()} />
       </Show>
+
+      {/* Expanded T3 top toolbar: Search | Filter | + New */}
+      <Show when={!compact()}>
+        <box
+          height={1}
+          width="100%"
+          flexShrink={0}
+          flexDirection="row"
+          justifyContent="space-between"
+          paddingLeft={1}
+          paddingRight={1}
+          marginBottom={1}
+        >
+          <box
+            flexGrow={1}
+            minWidth={0}
+            flexDirection="row"
+            backgroundColor={searchHovered() ? actionHovered() : undefined}
+            onMouseOver={() => setSearchHovered(true)}
+            onMouseOut={() => setSearchHovered(false)}
+            onMouseUp={(event) => {
+              if (event.button === RIGHT_MOUSE_BUTTON) return
+              event.stopPropagation()
+              triggerSearch()
+            }}
+          >
+            <text fg={searchHovered() ? theme.text.base : theme.text.muted} wrapMode="none" selectable={false}>
+              ⌕ Search
+            </text>
+          </box>
+          <box flexDirection="row" flexShrink={0} gap={1}>
+            <Show when={availableProjects().length > 1 || projectFilter()}>
+              <box
+                backgroundColor={filterHovered() || filterOpen() ? actionHovered() : undefined}
+                onMouseOver={() => setFilterHovered(true)}
+                onMouseOut={() => setFilterHovered(false)}
+                onMouseUp={(event) => {
+                  if (event.button === RIGHT_MOUSE_BUTTON) return
+                  event.stopPropagation()
+                  setFilterOpen((open) => !open)
+                }}
+              >
+                <text
+                  fg={projectFilter() ? theme.hue.accent[200] : filterHovered() ? theme.text.base : theme.text.muted}
+                  selectable={false}
+                >
+                  ▽
+                </text>
+              </box>
+            </Show>
+            <Show when={tabs.add || newTab()}>
+              <box
+                ref={(element: BoxRenderable) => (addRow = element)}
+                backgroundColor={newTab() ? actionSelected() : addHovered() ? actionHovered() : undefined}
+                onMouseOver={() => setAddHovered(true)}
+                onMouseOut={() => setAddHovered(false)}
+                onMouseDown={(event: MouseEvent) => {
+                  didDrag = false
+                  setDragging(undefined)
+                  addPressed = event.button !== RIGHT_MOUSE_BUTTON
+                  if (addPressed) return
+                  if (!rail) return
+                  setContextMenu({ x: event.x, y: event.y })
+                  event.preventDefault()
+                  event.stopPropagation()
+                }}
+                onMouseUp={(event: MouseEvent) => {
+                  if (event.button === RIGHT_MOUSE_BUTTON) return
+                  if (suppressClick || !addPressed) return
+                  addPressed = false
+                  event.stopPropagation()
+                  if (!newTab()) tabs.add?.()
+                }}
+                onMouseDragEnd={() => (addPressed = false)}
+              >
+                <text
+                  fg={newTab() || addHovered() ? theme.text.base : theme.text.muted}
+                  selectable={false}
+                  attributes={newTab() ? TextAttributes.BOLD : undefined}
+                >
+                  +
+                </text>
+              </box>
+            </Show>
+          </box>
+        </box>
+
+        {/* Active filter pill or project picker */}
+        <Show when={filterOpen()}>
+          <box flexDirection="column" width="100%" paddingLeft={1} paddingRight={1} marginBottom={1}>
+            <box
+              height={1}
+              backgroundColor={!projectFilter() ? actionSelected() : undefined}
+              onMouseUp={(event) => {
+                if (event.button === RIGHT_MOUSE_BUTTON) return
+                event.stopPropagation()
+                setProjectFilter(undefined)
+                setFilterOpen(false)
+              }}
+            >
+              <text fg={!projectFilter() ? theme.text.base : theme.text.muted} wrapMode="none" selectable={false}>
+                All projects
+              </text>
+            </box>
+            <For each={availableProjects()}>
+              {(name) => {
+                const selected = () => projectFilter() === name
+                const color = () => providerColor(theme, name)
+                return (
+                  <box
+                    height={1}
+                    flexDirection="row"
+                    backgroundColor={selected() ? actionSelected() : undefined}
+                    onMouseUp={(event) => {
+                      if (event.button === RIGHT_MOUSE_BUTTON) return
+                      event.stopPropagation()
+                      setProjectFilter(name)
+                      setFilterOpen(false)
+                    }}
+                  >
+                    <text fg={color()} wrapMode="none" selectable={false} attributes={TextAttributes.BOLD}>
+                      {projectBadge(name)}
+                    </text>
+                    <text fg={selected() ? theme.text.base : theme.text.muted} wrapMode="none" selectable={false}>
+                      {" " + Locale.truncateWidth(name, Math.max(4, width() - 6))}
+                    </text>
+                  </box>
+                )
+              }}
+            </For>
+          </box>
+        </Show>
+
+        <Show when={!filterOpen() && projectFilter()}>
+          {(name) => (
+            <box
+              height={1}
+              width="100%"
+              paddingLeft={1}
+              paddingRight={1}
+              marginBottom={1}
+              flexDirection="row"
+              justifyContent="space-between"
+              backgroundColor={actionHovered()}
+              onMouseUp={(event) => {
+                if (event.button === RIGHT_MOUSE_BUTTON) return
+                event.stopPropagation()
+                setProjectFilter(undefined)
+              }}
+            >
+              <text fg={theme.text.base} wrapMode="none" selectable={false}>
+                {Locale.truncateWidth(`Filter: ${name()}`, Math.max(4, width() - 4))}
+              </text>
+              <text fg={theme.text.muted} selectable={false}>
+                ✕
+              </text>
+            </box>
+          )}
+        </Show>
+      </Show>
+
       <scrollbox
         ref={(element) => {
           scroll = element
@@ -568,187 +1141,71 @@ export function CustomVerticalSessionTabs(
         scrollbarOptions={{ visible: false }}
       >
         <box flexShrink={0} flexDirection="column" paddingY={compact() ? 1 : 0}>
-          <For each={items()}>
-            {(tab, index) => {
-              const selected = () => activeID() === tab.sessionID
-              const status = createMemo(() => itemStatus(tab))
-              const closable = () =>
-                hovered() === tab.sessionID && !numbers() && !status().busy && !status().attention && !status().unread
-              const [sweepLevel, setSweepLevel] = createSignal(0)
-              const session = createMemo(() => data?.session.get(tab.sessionID))
-              const numberWidth = () => Math.max(2, String(items().length).length)
-              const prefixWidth = () => numberWidth() + 1
-              const restingTitleWidth = () => Math.max(1, width() - prefixWidth() - 1)
-              const hoveredTitleWidth = () => Math.max(1, restingTitleWidth() - 1)
-              const titleWidth = () => (hovered() === tab.sessionID ? hoveredTitleWidth() : restingTitleWidth())
-              const title = () => (props.controller ? undefined : session()?.title) ?? tab.title ?? "Untitled session"
-              const titleParts = createMemo(() => Locale.graphemes(title()))
-              const tabDetail = createMemo(() => detail(tab.sessionID, compact() || !group(tab.sessionID)))
-              const visibleDetail = createMemo(() => Locale.takeWidth(tabDetail(), titleWidth()))
-              const visibleDetailParts = createMemo(() => Locale.graphemes(visibleDetail()))
-              const detailFades = createMemo(
-                () => marqueeOverflows(tabDetail(), titleWidth()) && titleWidth() > FADE_WIDTH,
-              )
-              const tabBackground = createMemo(() => {
-                if (selected() && !compact()) return actionSelected()
-                if ((compact() && selected()) || hovered() === tab.sessionID || dragging() === tab.sessionID)
-                  return actionHovered()
-                return background()
-              })
-              const pulseBackground = createMemo(() => tint(background(), tabBackground(), tabBackground().a))
-              const runs = () => status().runs
-              const numberIgnition = createNumberIgnition(runs, () => status().promptPulse, animations)
-              const numberColor = () => {
-                const base =
-                  hovered() === tab.sessionID && !selected()
-                    ? foreground()
-                    : tint(idleNumber(), tint(theme.text.base, pulseBackground(), 0.25), Number(selected()))
-                const color = tabFeedbackColor(status(), theme) ?? tint(base, glowHue(), numberGlow.value().level)
-                const runningColor = runs() ? activeNumber() : color
-                return sweepLevel() === 0
-                  ? tint(runningColor, theme.text.base, numberIgnition.value().level)
-                  : tint(runningColor, theme.text.base, Math.max(numberIgnition.value().level, 0.35 * sweepLevel()))
-              }
-              const foreground = () => {
-                if (hovered() === tab.sessionID) return theme.text.base
-                return selected() ? theme.text.base : theme.text.muted
-              }
-              const complete = () => status().complete
-              let lastGlowHue: RGBA | undefined
-              const glowHue = () => {
-                const feedback = tabFeedbackColor(status(), theme)
-                if (feedback) return (lastGlowHue = feedback)
-                if (status().unread !== undefined) return (lastGlowHue = unreadColor())
-                return lastGlowHue ?? unreadColor()
-              }
-              const pulseColor = createMemo(() => tint(pulseBackground(), theme.text.base, 0.25))
-              const flashColor = createMemo(() => tint(pulseBackground(), theme.text.base, 0.7))
-              const glowLevel = createGlowLevel(() => selected() && Boolean(status().attention), animations)
-              const glowColor = createMemo(() => tint(pulseBackground(), glowHue(), 0.45 * glowLevel()))
-              const detailPulseColor = createMemo(() => tint(pulseBackground(), theme.text.base, 0.13))
-              const detailFlashColor = createMemo(() => tint(pulseBackground(), theme.text.base, 0.42))
-              const detailGlowColor = createMemo(() => tint(pulseBackground(), glowHue(), 0.25 * glowLevel()))
-              const detailColor = createMemo(() => tint(theme.text.muted, pulseBackground(), 0.35))
-              const detailTextColor = (index: number) =>
-                detailFades()
-                  ? fadeTitleColor(detailColor(), pulseBackground(), index, visibleDetailParts().length, 0)
-                  : detailColor()
-              const glows = () => status().glows
-              const titleGlow = createAnimatable(
-                { level: 0 },
-                { enabled: animations, transition: tween({ duration: 0.4 }) },
-              )
-              createEffect(() => titleGlow.animate({ level: glows() ? 1 : 0 }))
-              const numberGlow = createAnimatable(
-                { level: 0 },
-                { enabled: animations, transition: tween({ duration: 0.4 }) },
-              )
-              createEffect(() =>
-                numberGlow.animate({
-                  level: status().attention || status().unread === "error" || complete() ? 1 : 0,
-                }),
-              )
-              const previous = createMemo(() => items()[index() - 1])
-              const previousStatus = createMemo(() => {
-                const tab = previous()
-                return tab
-                  ? itemStatus(tab)
-                  : { ...EMPTY_CUSTOM_SESSION_TAB_STATUS, complete: false, runs: false, glows: false }
-              })
-              const previousGlows = () => previousStatus().glows
-              const previousRuns = () => previousStatus().runs
-              const previousGlowLevel = createGlowLevel(
-                () => previous()?.sessionID === activeID() && Boolean(previousStatus().attention),
-                animations,
-              )
-              let lastPreviousGlowHue: RGBA | undefined
-              const previousGlowHue = () => {
-                const feedback = tabFeedbackColor(previousStatus(), theme)
-                if (feedback) return (lastPreviousGlowHue = feedback)
-                if (previousStatus().unread !== undefined) return (lastPreviousGlowHue = unreadColor())
-                return lastPreviousGlowHue ?? unreadColor()
-              }
-              const separatorUpperColor = createMemo(() =>
-                tint(background(), previousGlowHue(), 0.1 * previousGlowLevel()),
-              )
-              const separatorLowerColor = createMemo(() => tint(background(), glowHue(), 0.12 * glowLevel()))
-              const titleColor = (index: number) => {
-                const level = titleGlow.value().level
-                return level === 0
-                  ? foreground()
-                  : glowTextColor(foreground(), glowColor(), 1 + numberWidth() + index, width(), level)
-              }
-              onCleanup(() => boxes.delete(tab.sessionID))
-              const header = createMemo(() => {
-                const label = group(tab.sessionID)
-                const before = previous()
-                return label && label !== (before ? group(before.sessionID) : undefined) ? label : undefined
-              })
-              const childRows = createMemo(() => children(tab.sessionID))
-              const sameGroup = createMemo(() => {
-                const before = previous()
-                const label = group(tab.sessionID)
-                return !compact() && !!before && !!label && label === group(before.sessionID)
-              })
-              return (
-                <box flexDirection="column" width="100%" marginTop={index() > 0 && !sameGroup() ? 1 : 0}>
-                  <Show when={!compact() && header()}>
-                    {(label) => (
-                      <box paddingLeft={1} paddingRight={1} marginBottom={1}>
-                        <text fg={theme.text.muted} wrapMode="none" selectable={false} attributes={TextAttributes.BOLD}>
-                          {Locale.truncateWidth(label(), width() - 2)}
-                        </text>
-                      </box>
-                    )}
-                  </Show>
-                  <box
-                    ref={(element: BoxRenderable) => boxes.set(tab.sessionID, element)}
-                    height={compact() ? 1 : undefined}
-                    width="100%"
-                    position="relative"
-                    flexDirection="column"
-                    backgroundColor={tabBackground()}
-                    onMouseOver={(event) => {
-                      setHoverY(event.y)
-                      marquee.enter(tab.sessionID, title(), Infinity)
-                    }}
-                    onMouseOut={() => marquee.leave(tab.sessionID)}
-                    onMouseDown={(event) => {
-                      if (event.button === MIDDLE_MOUSE_BUTTON) {
+          {/* Compact rail mode */}
+          <Show when={compact()}>
+            <For each={orderedVisible()}>
+              {(tab, index) => {
+                const selected = () => activeID() === tab.sessionID
+                const status = createMemo(() => itemStatus(tab))
+                const session = createMemo(() => data?.session.get(tab.sessionID))
+                const title = () => (props.controller ? undefined : session()?.title) ?? tab.title ?? "Untitled session"
+                const tabBackground = createMemo(() => {
+                  if (selected() || hovered() === tab.sessionID || dragging() === tab.sessionID) return actionHovered()
+                  return background()
+                })
+                const pulseBackground = createMemo(() => tint(background(), tabBackground(), tabBackground().a))
+                const runs = () => status().runs
+                const foreground = () => {
+                  if (hovered() === tab.sessionID) return theme.text.base
+                  return selected() ? theme.text.base : theme.text.muted
+                }
+                onCleanup(() => boxes.delete(tab.sessionID))
+                return (
+                  <box flexDirection="column" width="100%" marginTop={index() > 0 ? 1 : 0}>
+                    <box
+                      ref={(element: BoxRenderable) => boxes.set(tab.sessionID, element)}
+                      height={1}
+                      width="100%"
+                      position="relative"
+                      flexDirection="column"
+                      backgroundColor={tabBackground()}
+                      onMouseOver={(event) => {
+                        setHoverY(event.y)
+                        marquee.enter(tab.sessionID, title(), Infinity)
+                      }}
+                      onMouseOut={() => marquee.leave(tab.sessionID)}
+                      onMouseDown={(event) => {
+                        if (event.button === MIDDLE_MOUSE_BUTTON) {
+                          didDrag = false
+                          setDragging(undefined)
+                          tabs.close(tab.sessionID)
+                          event.preventDefault()
+                          event.stopPropagation()
+                          return
+                        }
+                        if (event.button === RIGHT_MOUSE_BUTTON) {
+                          didDrag = false
+                          setDragging(undefined)
+                          if (!rail) return
+                          setContextMenu({ x: event.x, y: event.y, sessionID: tab.sessionID, title: tab.title })
+                          event.preventDefault()
+                          event.stopPropagation()
+                          return
+                        }
                         didDrag = false
-                        setDragging(undefined)
-                        tabs.close(tab.sessionID)
-                        event.preventDefault()
-                        event.stopPropagation()
-                        return
-                      }
-                      if (event.button === RIGHT_MOUSE_BUTTON) {
-                        didDrag = false
-                        setDragging(undefined)
-                        if (!rail) return
-                        setContextMenu({
-                          x: event.x,
-                          y: event.y,
-                          sessionID: tab.sessionID,
-                          title: tab.title,
-                        })
-                        event.preventDefault()
-                        event.stopPropagation()
-                        return
-                      }
-                      didDrag = false
-                      marquee.enter(tab.sessionID, title(), Infinity)
-                      setDragging(tab.sessionID)
-                    }}
-                  >
-                    <Show when={compact()}>
+                        marquee.enter(tab.sessionID, title(), Infinity)
+                        setDragging(tab.sessionID)
+                      }}
+                    >
                       <Show when={highlighted(tab.sessionID)}>
                         <SessionTabHalfRow
                           top={-1}
                           edge="top"
                           width={width()}
                           color={pulseBackground()}
-                          background={highlighted(items()[index() - 1]?.sessionID) ? highlightColor() : background()}
+                          background={
+                            highlighted(orderedVisible()[index() - 1]?.sessionID) ? highlightColor() : background()
+                          }
                         />
                         <SessionTabHalfRow
                           top={1}
@@ -757,9 +1214,9 @@ export function CustomVerticalSessionTabs(
                           color={pulseBackground()}
                           background={
                             (
-                              index() === items().length - 1
+                              index() === orderedVisible().length - 1
                                 ? addHighlighted()
-                                : highlighted(items()[index() + 1]?.sessionID)
+                                : highlighted(orderedVisible()[index() + 1]?.sessionID)
                             )
                               ? highlightColor()
                               : background()
@@ -778,7 +1235,7 @@ export function CustomVerticalSessionTabs(
                             selected()
                               ? theme.text.base
                               : numbers()
-                                ? numberColor()
+                                ? idleNumber()
                                 : (tabFeedbackColor(status(), theme) ?? (runs() ? activeNumber() : foreground()))
                           }
                           unreadColor={tabFeedbackColor(status(), theme) ?? unreadColor()}
@@ -791,314 +1248,135 @@ export function CustomVerticalSessionTabs(
                           attributes={selected() ? TextAttributes.BOLD : undefined}
                         />
                       </box>
-                    </Show>
-                    <Show when={!compact()}>
-                      <Show when={!sameGroup()}>
-                        <TabPulse
-                          top={-1}
-                          edge="above"
-                          enabled={animations()}
-                          active={runs()}
-                          outerActive={previousRuns()}
-                          promptPulse={status().promptPulse}
-                          outerPromptPulse={previousStatus().promptPulse}
-                          complete={complete() && !status().attention}
-                          outerComplete={previousStatus().complete && !previousStatus().attention}
-                          glow={glows()}
-                          outerGlow={previousGlows()}
-                          color={separatorLowerPulseColor()}
-                          outerColor={separatorUpperPulseColor()}
-                          flashColor={tint(background(), theme.text.base, 0.22)}
-                          outerFlashColor={tint(background(), theme.text.base, 0.18)}
-                          flashTail={8}
-                          glowColor={separatorLowerColor()}
-                          outerGlowColor={separatorUpperColor()}
-                          glowTail={8}
-                          outerGlowTail={5}
-                          completionColor={separatorLowerColor()}
-                          outerCompletionColor={separatorUpperColor()}
-                          backgroundColor={background()}
-                        />
-                      </Show>
-                      <Show when={index() === items().length - 1 && childRows().length === 0}>
-                        <box position="absolute" bottom={-1} left={0} width="100%" height={1} zIndex={0}>
-                          <TabPulse
-                            top={0}
-                            edge="below"
-                            enabled={animations()}
-                            active={runs()}
-                            outerActive={false}
-                            promptPulse={status().promptPulse}
-                            outerPromptPulse={0}
-                            complete={complete() && !status().attention}
-                            outerComplete={false}
-                            glow={glows()}
-                            outerGlow={false}
-                            color={tint(background(), theme.text.base, 0.04)}
-                            outerColor={tint(background(), theme.text.base, 0.006)}
-                            flashColor={tint(background(), theme.text.base, 0.18)}
-                            flashTail={8}
-                            glowColor={tint(background(), glowHue(), 0.1 * glowLevel())}
-                            outerGlowColor={background()}
-                            glowTail={8}
-                            outerGlowTail={5}
-                            completionColor={tint(background(), glowHue(), 0.1 * glowLevel())}
-                            outerCompletionColor={background()}
-                            backgroundColor={background()}
-                          />
-                        </box>
-                      </Show>
-                      <box width="100%" flexDirection="row" position="relative">
-                        <TabPulse
-                          enabled={animations()}
-                          active={runs()}
-                          promptPulse={status().promptPulse}
-                          complete={complete() && !status().attention}
-                          glow={glows()}
-                          color={pulseColor()}
-                          glowColor={glowColor()}
-                          flashColor={flashColor()}
-                          flashTail={8}
-                          completionColor={glowColor()}
-                          backgroundColor={pulseBackground()}
-                          onLevel={setSweepLevel}
-                        />
-                        <box zIndex={1} width="100%" flexDirection="row" paddingRight={1}>
-                          <box
-                            flexShrink={0}
-                            onMouseDown={(event) => {
-                              if (event.button === RIGHT_MOUSE_BUTTON || !closable()) return
-                              didDrag = false
-                              event.stopPropagation()
-                            }}
-                            onMouseUp={(event) => {
-                              if (event.button === RIGHT_MOUSE_BUTTON || suppressClick || !closable()) return
-                              event.stopPropagation()
-                              tabs.close(tab.sessionID)
-                            }}
-                          >
-                            <TabIndicator
-                              status={
-                                childRows().some((child) => hasRunningShell(child.sessionID))
-                                  ? { ...status(), shell: hasRunningShell(tab.sessionID) }
-                                  : status()
-                              }
-                              label={sessionTabNumberLabel(index())}
-                              idleLabel={closable() ? "✕" : "•"}
-                              width={numberWidth()}
-                              color={numberColor()}
-                              unreadColor={tabFeedbackColor(status(), theme) ?? unreadColor()}
-                              backgroundColor={pulseBackground()}
-                              flashColor={theme.text.base}
-                              animations={animations()}
-                              numbers={numbers()}
-                              spinner={props.spinner}
-                              unreadMarker={props.unreadMarker}
-                              attributes={selected() ? TextAttributes.BOLD : undefined}
-                            />
-                          </box>
-                          <title_shimmer
-                            width={hoveredTitleWidth()}
-                            fg={foreground()}
-                            rename={{ pending: status().renaming, title: title() }}
-                            enabled={animations()}
-                            backdrop={pulseBackground()}
-                            wrapMode="word"
-                            selectable={false}
-                            attributes={
-                              status().renaming && !animations()
-                                ? TextAttributes.DIM
-                                : selected()
-                                  ? TextAttributes.BOLD
-                                  : undefined
-                            }
-                          >
-                            <Show when={titleGlow.value().level > 0} fallback={title()}>
-                              <Index each={titleParts()}>
-                                {(part, index) => <span style={{ fg: titleColor(index) }}>{part()}</span>}
-                              </Index>
-                            </Show>
-                          </title_shimmer>
-                        </box>
-                      </box>
-                      <Show when={tabDetail()}>
-                        <box height={1} width="100%" position="relative" flexDirection="row">
-                          <TabPulse
-                            enabled={animations()}
-                            active={runs()}
-                            promptPulse={status().promptPulse}
-                            complete={complete() && !status().attention}
-                            glow={glows()}
-                            color={detailPulseColor()}
-                            glowColor={detailGlowColor()}
-                            glowTail={10}
-                            flashColor={detailFlashColor()}
-                            flashTail={8}
-                            completionColor={detailGlowColor()}
-                            backgroundColor={pulseBackground()}
-                          />
-                          <box zIndex={1} width="100%" flexDirection="row" paddingLeft={prefixWidth()} paddingRight={2}>
-                            <text fg={detailColor()} wrapMode="none" selectable={false}>
-                              <Show when={detailFades()} fallback={visibleDetail()}>
-                                <For each={visibleDetailParts()}>
-                                  {(character, index) => (
-                                    <span style={{ fg: detailTextColor(index()) }}>{character}</span>
-                                  )}
-                                </For>
-                              </Show>
-                            </text>
-                          </box>
-                        </box>
-                      </Show>
-                    </Show>
+                    </box>
                   </box>
-                  <Show when={!compact()}>
-                    <For each={childRows()}>
-                      {(child) => {
-                        const viewing = () => tabs.viewing?.() === child.sessionID
-                        const childShell = () => hasRunningShell(child.sessionID)
-                        const childTitle = () =>
-                          tabs.childTitle?.(child.sessionID) ??
-                          data?.session.get(child.sessionID)?.title ??
-                          "Untitled session"
-                        return (
-                          <box
-                            width="100%"
-                            flexDirection="row"
-                            paddingLeft={childShell() ? 0 : prefixWidth()}
-                            paddingRight={1}
-                            backgroundColor={viewing() ? actionSelected() : background()}
-                            onMouseUp={(event) => {
-                              if (event.button === RIGHT_MOUSE_BUTTON || suppressClick) return
-                              tabs.selectChild?.(child.sessionID)
-                            }}
-                          >
-                            <Show when={childShell()}>
-                              <box
-                                width={prefixWidth()}
-                                flexShrink={0}
-                                flexDirection="row"
-                                justifyContent="flex-end"
-                                paddingRight={1}
-                              >
-                                <text fg={viewing() ? theme.text.base : theme.text.muted} selectable={false}>
-                                  $
-                                </text>
-                              </box>
-                            </Show>
-                            <text
-                              fg={viewing() ? theme.text.base : theme.text.muted}
-                              wrapMode="none"
-                              selectable={false}
-                              attributes={viewing() ? TextAttributes.BOLD : undefined}
-                            >
-                              {Locale.truncateWidth(child.prefix + childTitle(), width() - prefixWidth() - 1)}
-                            </text>
-                          </box>
-                        )
-                      }}
-                    </For>
-                  </Show>
-                </box>
-              )
-            }}
-          </For>
-          <Show when={tabs.add || newTab()}>
-            <box
-              ref={(element: BoxRenderable) => (addRow = element)}
-              height={1}
-              marginTop={1}
-              width="100%"
-              position="relative"
-              flexDirection="row"
-              paddingLeft={compact() ? 0 : 1}
-              justifyContent={compact() ? "center" : "flex-start"}
-              alignItems="center"
-              backgroundColor={
-                newTab() && !compact()
-                  ? actionSelected()
-                  : addHovered() || (compact() && newTab())
-                    ? actionHovered()
-                    : background()
-              }
-              onMouseOver={() => setAddHovered(true)}
-              onMouseOut={() => setAddHovered(false)}
-              onMouseDown={(event: MouseEvent) => {
-                didDrag = false
-                setDragging(undefined)
-                addPressed = event.button !== RIGHT_MOUSE_BUTTON
-                if (addPressed) return
-                if (!rail) return
-                setContextMenu({ x: event.x, y: event.y })
-                event.preventDefault()
-                event.stopPropagation()
+                )
               }}
-              onMouseUp={(event: MouseEvent) => {
-                if (event.button === RIGHT_MOUSE_BUTTON) return
-                if (suppressClick) return
-                if (!addPressed) return
-                addPressed = false
-                if (!newTab()) tabs.add?.()
-              }}
-              onMouseDragEnd={() => (addPressed = false)}
-            >
-              <Show when={compact() && addHighlighted()}>
-                <SessionTabHalfRow
-                  top={-1}
-                  edge="top"
-                  width={width()}
-                  color={highlightColor()}
-                  background={highlighted(items().at(-1)?.sessionID) ? highlightColor() : background()}
-                />
-                <SessionTabHalfRow
-                  top={1}
-                  edge="bottom"
-                  width={width()}
-                  color={highlightColor()}
-                  background={background()}
-                />
-              </Show>
-              <text
-                width={compact() ? 1 : 2}
-                fg={newTab() || addHovered() ? theme.text.base : idleNumber()}
-                selectable={false}
-                attributes={newTab() ? TextAttributes.BOLD : undefined}
+            </For>
+            <Show when={tabs.add || newTab()}>
+              <box
+                ref={(element: BoxRenderable) => (addRow = element)}
+                height={1}
+                marginTop={1}
+                width="100%"
+                position="relative"
+                flexDirection="row"
+                justifyContent="center"
+                alignItems="center"
+                backgroundColor={addHovered() || newTab() ? actionHovered() : background()}
+                onMouseOver={() => setAddHovered(true)}
+                onMouseOut={() => setAddHovered(false)}
+                onMouseDown={(event: MouseEvent) => {
+                  didDrag = false
+                  setDragging(undefined)
+                  addPressed = event.button !== RIGHT_MOUSE_BUTTON
+                  if (addPressed) return
+                  if (!rail) return
+                  setContextMenu({ x: event.x, y: event.y })
+                  event.preventDefault()
+                  event.stopPropagation()
+                }}
+                onMouseUp={(event: MouseEvent) => {
+                  if (event.button === RIGHT_MOUSE_BUTTON || suppressClick || !addPressed) return
+                  addPressed = false
+                  if (!newTab()) tabs.add?.()
+                }}
+                onMouseDragEnd={() => (addPressed = false)}
               >
-                +
-              </text>
-              <Show when={!compact()}>
+                <Show when={addHighlighted()}>
+                  <SessionTabHalfRow
+                    top={-1}
+                    edge="top"
+                    width={width()}
+                    color={highlightColor()}
+                    background={highlighted(orderedVisible().at(-1)?.sessionID) ? highlightColor() : background()}
+                  />
+                  <SessionTabHalfRow
+                    top={1}
+                    edge="bottom"
+                    width={width()}
+                    color={highlightColor()}
+                    background={background()}
+                  />
+                </Show>
                 <text
-                  fg={newTab() || addHovered() ? theme.text.base : theme.text.muted}
-                  wrapMode="none"
+                  width={1}
+                  fg={newTab() || addHovered() ? theme.text.base : idleNumber()}
                   selectable={false}
                   attributes={newTab() ? TextAttributes.BOLD : undefined}
                 >
-                  {NEW_SESSION_TAB_TITLE}
+                  +
                 </text>
-              </Show>
-              <Show when={newTab() && !compact()}>
-                <text
-                  position="absolute"
-                  right={1}
-                  zIndex={2}
-                  width={1}
-                  fg={theme.text.muted}
-                  selectable={false}
-                  onMouseUp={(event) => {
-                    if (event.button === RIGHT_MOUSE_BUTTON) return
-                    if (suppressClick) return
-                    if (!addHovered()) return
-                    event.stopPropagation()
-                    tabs.close()
+              </box>
+            </Show>
+          </Show>
+
+          {/* Expanded T3 lifecycle sections */}
+          <Show when={!compact()}>
+            <Show when={sections().pinned.length > 0}>
+              {renderSectionHeader("PINNED", undefined, true)}
+              {renderGroupedList(sections().pinned)}
+            </Show>
+
+            <Show when={sections().active.length > 0}>
+              {renderSectionHeader("ACTIVE", undefined, sections().pinned.length === 0)}
+              {renderGroupedList(sections().active)}
+            </Show>
+
+            <Show when={sections().working.length > 0}>
+              {renderSectionHeader(
+                `${prefs.workingCollapsed() ? "▸" : "▾"} WORKING (${sections().working.length})`,
+                prefs.toggleWorking,
+                sections().pinned.length === 0 && sections().active.length === 0,
+              )}
+              <Show when={!prefs.workingCollapsed()}>{renderGroupedList(sections().working)}</Show>
+            </Show>
+
+            <Show when={settledTabs().length > 0}>
+              {renderSectionHeader(
+                `${prefs.settledCollapsed() ? "▸" : "▾"} SETTLED (${settledTabs().length})`,
+                prefs.toggleSettled,
+              )}
+              <Show when={!prefs.settledCollapsed()}>
+                <For each={settledTabs()}>
+                  {(tab) => {
+                    const [rowHovered, setRowHovered] = createSignal(false)
+                    return (
+                      <box
+                        width="100%"
+                        height={1}
+                        paddingLeft={1}
+                        paddingRight={1}
+                        flexDirection="row"
+                        justifyContent="space-between"
+                        backgroundColor={rowHovered() ? actionHovered() : background()}
+                        onMouseOver={() => setRowHovered(true)}
+                        onMouseOut={() => setRowHovered(false)}
+                        onMouseUp={(event) => {
+                          if (event.button === RIGHT_MOUSE_BUTTON || suppressClick) return
+                          event.stopPropagation()
+                          tabs.reopen?.(tab.sessionID)
+                        }}
+                      >
+                        <text fg={rowHovered() ? theme.text.base : theme.text.muted} wrapMode="none" selectable={false}>
+                          {Locale.truncateWidth(tab.title || "Untitled session", Math.max(4, width() - 4))}
+                        </text>
+                        <Show when={rowHovered()}>
+                          <text fg={theme.text.muted} selectable={false}>
+                            ↩
+                          </text>
+                        </Show>
+                      </box>
+                    )
                   }}
-                >
-                  {addHovered() ? "×" : ""}
-                </text>
+                </For>
               </Show>
-            </box>
+            </Show>
           </Show>
         </box>
       </scrollbox>
+
+      {/* Compact rail hover tooltip */}
       <Show when={compact() && !dragging() && !contextMenu() && hovered()}>
         {(sessionID) => (
           <box
@@ -1121,7 +1399,7 @@ export function CustomVerticalSessionTabs(
               <text fg={theme.text.base} wrapMode="none" selectable={false}>
                 {Locale.truncateWidth(
                   data?.session.get(sessionID())?.title ??
-                    items().find((tab) => tab.sessionID === sessionID())?.title ??
+                    rawItems().find((tab) => tab.sessionID === sessionID())?.title ??
                     "Untitled session",
                   tooltipWidth() - 2,
                 )}
@@ -1140,8 +1418,18 @@ export function CustomVerticalSessionTabs(
           </box>
         )}
       </Show>
+
+      {/* Context menu */}
       <Show when={contextMenu()}>
-        {(state) => <TabContextMenu state={state()} tabs={tabs} onClose={() => setContextMenu(undefined)} />}
+        {(state) => (
+          <TabContextMenu
+            state={state()}
+            tabs={tabs}
+            pinned={Boolean(state().sessionID && prefs.pinned().includes(state().sessionID!))}
+            onTogglePin={prefs.togglePin}
+            onClose={() => setContextMenu(undefined)}
+          />
+        )}
       </Show>
     </box>
   )
