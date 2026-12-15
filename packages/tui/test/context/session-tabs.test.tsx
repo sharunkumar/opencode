@@ -140,7 +140,7 @@ async function renderSessionTabs(
     tabs: {
       mode: options?.tabsEnabled === false ? ("off" as const) : ("on" as const),
       layout: options?.layout,
-    scope: options?.scope,
+      scope: options?.scope,
     },
     experimental: options?.experimental,
     session: { new_location: options?.newLocation ?? "launch" },
@@ -993,7 +993,7 @@ test("flags a tab while a shell of its session is running", async () => {
 
   try {
     await wait(() => setup.tabs.tabs().some((tab) => tab.sessionID === "background"))
-    expect(setup.tabs.status("background").shell).toBe(false)
+    expect(setup.tabs.status("background").shell).toBeUndefined()
 
     setup.emit({
       id: "evt_shell_other",
@@ -1002,10 +1002,10 @@ test("flags a tab while a shell of its session is running", async () => {
       data: { info: { ...info, id: "sh_other", metadata: { sessionID: "other" } } },
     })
     await Bun.sleep(20)
-    expect(setup.tabs.status("background").shell).toBe(false)
+    expect(setup.tabs.status("background").shell).toBeUndefined()
 
     setup.emit({ id: "evt_shell_created", created: 0, type: "shell.created", data: { info } })
-    await wait(() => setup.tabs.status("background").shell)
+    await wait(() => Boolean(setup.tabs.status("background").shell))
     expect(setup.tabs.status("background").busy).toBe(false)
 
     setup.emit({ id: "evt_shell_exited", created: 0, type: "shell.exited", data: { id: "sh_tab", status: "exited" } })

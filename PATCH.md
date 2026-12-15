@@ -129,7 +129,7 @@ In the expanded vertical rail, a tab shows a second line only when it has a work
 
 ## Tab Shell Marker (TUI)
 
-A tab shows `$` in the indicator while a shell of its session runs and nothing else (busy, attention, unread) takes the indicator. In the expanded vertical rail, a subagent with a running shell stays visible in the subtree and carries `$` on its own row instead of the parent tab (compact/horizontal tabs still roll `$` up to the parent).
+In the vertical tab rail (`custom-session-tabs.tsx`), a tab shows `$` in the indicator while a shell of its session runs and nothing else (busy, attention, unread) takes the indicator. In the expanded vertical rail, a subagent with a running shell stays visible in the subtree and carries `$` on its own row instead of the parent tab (compact vertical tabs still roll `$` up to the parent).
 
 ## Subagent List Order (TUI)
 

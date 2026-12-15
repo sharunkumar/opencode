@@ -3,7 +3,6 @@ import {
   adaptiveSessionTabLayout,
   closeSessionTab,
   cycleSessionTab,
-  groupSessionTabs,
   moveSessionTab,
   moveSessionTabHistory,
   openSessionTab,
@@ -11,8 +10,6 @@ import {
   recordSessionTabHistory,
   reopenSessionTab,
   seedSessionTabMotion,
-  openSessionDescendants,
-  sessionTabChildren,
   sessionTabComplete,
   sessionTabDetail,
   sessionTabOverflowWidth,
@@ -26,42 +23,6 @@ describe("session tabs", () => {
     expect(sessionTabDetail("opencode", "feature/sidebar", "main", false)).toBe("opencode")
     expect(sessionTabDetail("opencode", "main", "main", true)).toBe("opencode")
     expect(sessionTabDetail("opencode", undefined, "main", true)).toBe("opencode")
-  })
-
-  test("groups tabs by project in first-appearance order", () => {
-    const tabs = ["a", "b", "c", "d"].map((sessionID) => ({ sessionID }))
-    const project = { a: "web", b: "api", c: "web" } as Record<string, string>
-    expect(groupSessionTabs(tabs, (id) => project[id]).map((tab) => tab.sessionID)).toEqual(["a", "c", "b", "d"])
-  })
-
-  test("drops resolved descendants and keeps the path to an open one", () => {
-    const sessions = [
-      { id: "root", created: 0 },
-      { id: "done", parentID: "root", created: 1 },
-      { id: "parent", parentID: "root", created: 2 },
-      { id: "running", parentID: "parent", created: 3 },
-    ]
-    const open = new Set(["running"])
-    expect(openSessionDescendants("root", sessions, (session) => open.has(session.id)).map((session) => session.id)).toEqual([
-      "root",
-      "parent",
-      "running",
-    ])
-  })
-
-  test("nests session descendants in creation order", () => {
-    expect(
-      sessionTabChildren("root", [
-        { id: "root", created: 0 },
-        { id: "late", parentID: "root", created: 3 },
-        { id: "early", parentID: "root", created: 1 },
-        { id: "grandchild", parentID: "early", created: 2 },
-      ]),
-    ).toEqual([
-      { sessionID: "early", prefix: "├─ " },
-      { sessionID: "grandchild", prefix: "│  └─ " },
-      { sessionID: "late", prefix: "└─ " },
-    ])
   })
 
   test("labels tabs by ordinal", () => {

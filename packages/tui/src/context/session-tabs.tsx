@@ -16,10 +16,10 @@ import { newSessionLocation } from "../config/new-session-location"
 import { createSessionRetention } from "@opencode/client/solid"
 import { createProgramStatus, type PendingSession } from "./program-status"
 import { anchorKey, type AnchorTarget } from "../routes/session/anchors"
+import { groupSessionTabs } from "../component/custom-session-tabs"
 import {
   closeSessionTab,
   cycleSessionTab,
-  groupSessionTabs,
   moveSessionTab,
   moveSessionTabHistory,
   NEW_SESSION_TAB_TITLE,
@@ -190,7 +190,9 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
             data.session.status(id) === "running" ||
             data.session.pending.list(id).some((item) => item.type !== "synthetic"),
         ),
-        shell: members.some((id) => data.shell.listBySession(id).some((shell) => shell.status === "running")),
+        ...(members.some((id) => data.shell.listBySession(id).some((shell) => shell.status === "running"))
+          ? { shell: true }
+          : {}),
         renaming: data.session.title.pending(session),
       }
     }
