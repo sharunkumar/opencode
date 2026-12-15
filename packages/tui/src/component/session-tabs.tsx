@@ -609,6 +609,8 @@ function VerticalSessionTabs(props: {
     const session = data?.session.get(sessionID)
     return session ? projectName(data?.project.get(session.projectID), session.location.directory) : undefined
   }
+  const hasRunningShell = (sessionID: string) =>
+    data?.shell.listBySession(sessionID).some((shell) => shell.status === "running") ?? false
   const children = (sessionID: string) => {
     const fixture = tabs.children?.(sessionID)
     if (fixture) return fixture
@@ -625,6 +627,7 @@ function VerticalSessionTabs(props: {
         if (!data) return false
         if (data.session.status(session.id) === "running") return true
         if (data.session.pending.list(session.id).some((item) => item.type !== "synthetic")) return true
+        if (hasRunningShell(session.id)) return true
         if ((data.session.permission.list(session.id)?.length ?? 0) > 0) return true
         return (data.session.form.list(session.id)?.length ?? 0) > 0
       }),
@@ -1062,7 +1065,11 @@ function VerticalSessionTabs(props: {
                             }}
                           >
                             <TabIndicator
-                              status={status()}
+                              status={
+                                childRows().some((child) => hasRunningShell(child.sessionID))
+                                  ? { ...status(), shell: hasRunningShell(tab.sessionID) }
+                                  : status()
+                              }
                               label={sessionTabNumberLabel(index())}
                               idleLabel={closable() ? "✕" : "•"}
                               width={numberWidth()}
@@ -1136,11 +1143,13 @@ function VerticalSessionTabs(props: {
                     <For each={childRows()}>
                       {(child) => {
                         const viewing = () => tabs.viewing?.() === child.sessionID
+                        const childShell = () => hasRunningShell(child.sessionID)
                         const childTitle = () => data?.session.get(child.sessionID)?.title ?? "Untitled session"
                         return (
                           <box
                             width="100%"
-                            paddingLeft={prefixWidth()}
+                            flexDirection="row"
+                            paddingLeft={childShell() ? 0 : prefixWidth()}
                             paddingRight={1}
                             backgroundColor={viewing() ? actionSelected() : background()}
                             onMouseUp={(event) => {
@@ -1148,6 +1157,19 @@ function VerticalSessionTabs(props: {
                               tabs.selectChild?.(child.sessionID)
                             }}
                           >
+                            <Show when={childShell()}>
+                              <box
+                                width={prefixWidth()}
+                                flexShrink={0}
+                                flexDirection="row"
+                                justifyContent="flex-end"
+                                paddingRight={1}
+                              >
+                                <text fg={viewing() ? theme.text.base : theme.text.muted} selectable={false}>
+                                  $
+                                </text>
+                              </box>
+                            </Show>
                             <text
                               fg={viewing() ? theme.text.base : theme.text.muted}
                               wrapMode="none"
