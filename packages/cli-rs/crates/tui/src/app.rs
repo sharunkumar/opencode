@@ -379,8 +379,10 @@ impl Tui {
         crate::tabs::sync(self, changes, statuses);
         crate::frame::sync(self);
         crate::frame::observe_markers(self, changes);
-        // The status records read the sessions' titles and families, their status and inbox, and what waits on the user.
-        if changes.any(Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS) {
+        // Reports depend on the session family, active work, input requests and unread results.
+        if changes.any(
+            Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS | Touched::JOBS,
+        ) {
             crate::features::attention::program_status::sync(self);
         }
     }
@@ -525,7 +527,8 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         config: CliConfig::new(&roots.paths),
         storage: Storage::new(&roots.paths.state, &roots.storage_channel)
             .inspect_err(|error| log::warn!("TUI storage is unavailable: {error}"))
-            .ok(),
+            .ok()
+            .map(|storage| storage.with_server(args.storage_key.clone())),
         state: roots.paths.state.clone(),
         cache: roots.paths.cache.clone(),
     });

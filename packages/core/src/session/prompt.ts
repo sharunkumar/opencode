@@ -37,7 +37,6 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
   messageID: SessionMessage.ID
   input: Input
 }) {
-  const fs = yield* FSUtil.Service
   yield* Plugin.awaitActivation
   const hooks = yield* PluginHooks.Service
   const event = yield* hooks.trigger("session", "prompt", {
@@ -52,12 +51,26 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
     metadata: structuredClone(request.input.metadata),
     delivery: request.input.delivery ?? "steer",
   })
-  const input = event.prompt
-  const files = input.files ? yield* Effect.forEach(input.files, materializeAttachment, { concurrency: 8 }) : undefined
+  const prompt = yield* materialize(event.prompt, { stage: true, sessionID: request.session.id })
+  return {
+    type: "user",
+    payload: SessionInbox.UserPayload.make({ ...prompt, metadata: event.metadata }),
+    delivery: event.delivery,
+  } satisfies SessionInbox.Item
+})
+
+export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
+  input: PromptInput.Prompt,
+  options: { stage: boolean; sessionID?: Session.ID },
+) {
+  const files = input.files
+    ? yield* Effect.forEach(input.files, (file) => materializeAttachment(file, options.stage), { concurrency: 8 })
+    : undefined
   const requested = input.skills
   const selected = yield* Effect.gen(function* () {
     if (!requested?.length) return undefined
-    const roots = yield* SessionRoots.Service
+    const roots = Option.getOrUndefined(yield* Effect.serviceOption(SessionRoots.Service))
+    const fs = yield* FSUtil.Service
     const skillService = yield* Skill.Service
     const prepared = new Map<Skill.ID, Skill.Name>()
     return yield* Effect.forEach(requested, (attachment) =>
@@ -66,7 +79,8 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
         if (name !== undefined) return { id: attachment.id, name, mention: attachment.mention }
         // Resolves an MCP skill named by its `<server>:<SKILL.md URI>` too, failing with why it couldn't load.
         const primary = yield* skillService.resolve(attachment.id)
-        const skill = primary ?? (yield* roots.skill(request.session.id, attachment.id))
+        const skill =
+          primary ?? (roots && options.sessionID ? yield* roots.skill(options.sessionID, attachment.id) : undefined)
         if (!skill) return yield* new SkillNotFoundError({ skill: attachment.id })
         prepared.set(skill.id, skill.name)
         const content = primary ? yield* skillService.instructions(skill.id) : skill.content
@@ -80,21 +94,12 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
       }),
     )
   })
-  return {
-    type: "user",
-    payload: SessionInbox.UserPayload.make({
-      text: input.text,
-      agents: input.agents,
-      files,
-      skills: selected?.length ? selected : undefined,
-      metadata: event.metadata,
-    }),
-    delivery: event.delivery,
-  } satisfies SessionInbox.Item
+  return { text: input.text, agents: input.agents, files, skills: selected?.length ? selected : undefined }
 })
 
 const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(function* (
   input: PromptInput.FileAttachment,
+  stage: boolean,
 ) {
   // Stored blob bytes were normalized when first admitted, so a `media:` ref re-admits them unchanged.
   const ref = Schema.decodeUnknownOption(SessionStored.Ref)(input.uri)
@@ -156,7 +161,7 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
     description: input.description,
     mention: input.mention,
   })
-  yield* SessionBlob.stage(attachment)
+  if (stage) yield* SessionBlob.stage(attachment)
   return attachment
 })
 

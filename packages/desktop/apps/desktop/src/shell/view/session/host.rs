@@ -182,6 +182,9 @@ impl session_view::TimelineHost for App {
     fn active_session_id(&self) -> Option<&str> {
         state::active_session_id(self)
     }
+    fn displayed_session_id(&self) -> Option<&str> {
+        state::active_displayed_session(self)
+    }
     fn is_timeline_visible(&self) -> bool {
         super::super::session_timeline_visible(self)
     }
@@ -337,6 +340,9 @@ impl session_view::TimelineHost for App {
     }
     fn transcript_media(&self) -> bool {
         self.settings.transcript_media()
+    }
+    fn sources_enabled(&self) -> bool {
+        self.settings.sources()
     }
     fn reply_video_source(&self, session: &str, url: &str) -> Option<String> {
         crate::files::reply::video(self, session, url)
