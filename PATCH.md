@@ -131,6 +131,10 @@ The vertical tab subtree lists these sessions, oldest first by `time.created`:
 
 The subagent picker lists all children, oldest first by `time.created`.
 
+## Markdown MD / Raw Diff Toggle (TUI)
+
+Markdown file writes, edits, and patches default to a rendered rich diff (green/red left bars and diff tints on added/removed markdown blocks) with a GitHub-style `MD | Raw` toggle in the top right of the tool header, plus a Nerd Font inline/side-by-side (`\ueb57 | \ueb56`) toggle alongside it when viewing edits in `MD` mode.
+
 ## Auto Unified Diff for One-Sided Patches (TUI)
 
 Inline diffs automatically fall back from `split` to `unified` view when a patch only adds or only removes lines (created or deleted files), matching Sublime Merge's auto diff mode instead of leaving half the view empty.

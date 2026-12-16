@@ -24,6 +24,13 @@ import { useInlineMath } from "../../ui/inline-math"
 import { useTuiPaths, useTuiTerminalEnvironment } from "../../context/runtime"
 import { Spinner, SPINNER_FRAMES } from "../../component/spinner"
 import { PatchDiff } from "../../component/patch-diff"
+import {
+  isMarkdownFile,
+  MarkdownDiffPreview,
+  MarkdownViewToggle,
+  type MarkdownDiffLayout,
+  type MarkdownDiffMode,
+} from "../../component/markdown-diff-toggle"
 import { createLineComment } from "../../component/line-comment"
 import { createLineSelection } from "../../component/line-selection"
 import type { PatchLine } from "../../util/diff"
@@ -2187,8 +2194,9 @@ function TurnTokenUsage(props: {
             <span>
               : {summary().count} {summary().count === 1 ? "step" : "steps"} · latest:{" "}
               {summary().latestNewTokens.toLocaleString()} new · {summary().latestCached.toLocaleString()} cached
-              {summary().latestCacheHit && summary().latestCacheHit !== "—" ? ` (${summary().latestCacheHit})` : ""} ·{" "}
-              {summary().latestTotal.toLocaleString()} total
+              {summary().latestCacheHit && summary().latestCacheHit !== "—"
+                ? ` (${summary().latestCacheHit})`
+                : ""} · {summary().latestTotal.toLocaleString()} total
             </span>
             <Show when={summary().reuseDrops > 0}>
               <span style={{ fg: theme.text.feedback.warning.base }}>
@@ -3567,6 +3575,7 @@ function StatusBadge(props: { children: string; raised?: boolean }) {
 type BlockToolProps = {
   title?: string
   path?: { label: string; value: string }
+  right?: JSX.Element
   headerColor?: RGBA
   children?: JSX.Element
   onClick?: () => void
@@ -3627,27 +3636,33 @@ function BlockTool(props: BlockToolProps) {
         }
       >
         {(path) => (
-          <box flexDirection="row" gap={1} minWidth={0}>
-            <Show
-              when={props.spinner}
-              fallback={
-                <text
-                  flexShrink={0}
-                  fg={permission() ? theme.text.feedback.warning.base : (props.headerColor ?? theme.text.muted)}
-                >
-                  {path().label}
-                </text>
-              }
-            >
-              <Spinner color={permission() ? theme.text.feedback.warning.base : theme.text.muted}>
-                {path().label.replace(/^# /, "")}
-              </Spinner>
-            </Show>
-            <FilePath
-              value={path().value}
-              maxWidth={Math.max(2, ctx.width - 6 - stringWidth(path().label) - (props.spinner ? 2 : 0))}
-              fg={permission() ? theme.text.feedback.warning.base : (props.headerColor ?? theme.text.muted)}
-            />
+          <box flexDirection="row" justifyContent="space-between" gap={1} width="100%" minWidth={0}>
+            <box flexDirection="row" gap={1} flexGrow={1} minWidth={0}>
+              <Show
+                when={props.spinner}
+                fallback={
+                  <text
+                    flexShrink={0}
+                    fg={permission() ? theme.text.feedback.warning.base : (props.headerColor ?? theme.text.muted)}
+                  >
+                    {path().label}
+                  </text>
+                }
+              >
+                <Spinner color={permission() ? theme.text.feedback.warning.base : theme.text.muted}>
+                  {path().label.replace(/^# /, "")}
+                </Spinner>
+              </Show>
+              <FilePath
+                value={path().value}
+                maxWidth={Math.max(
+                  2,
+                  ctx.width - 6 - stringWidth(path().label) - (props.spinner ? 2 : 0) - (props.right ? 16 : 0),
+                )}
+                fg={permission() ? theme.text.feedback.warning.base : (props.headerColor ?? theme.text.muted)}
+              />
+            </box>
+            <Show when={props.right}>{props.right}</Show>
           </box>
         )}
       </Show>
@@ -3880,6 +3895,8 @@ function Write(props: ToolProps) {
       .split("\n")
       .map((text, index): PatchLine => ({ kind: "add", text, newLine: index + 1 })),
   )
+  const [mdMode, setMdMode] = createSignal<MarkdownDiffMode>("render")
+  const markdown = createMemo(() => isMarkdownFile(stringValue(props.input.path)))
   const comment = useDiffComment()
   const selection = createLineSelection({
     select: () => (lines, anchor) =>
@@ -3895,17 +3912,25 @@ function Write(props: ToolProps) {
       <Match when={props.part.state.status === "completed"}>
         <BlockTool
           path={{ label: "# Wrote", value: pathFormatter.format(stringValue(props.input.path)) }}
+          right={markdown() ? <MarkdownViewToggle mode={mdMode()} onChange={setMdMode} /> : undefined}
           part={props.part}
         >
-          <line_number fg={theme.text.muted} minWidth={3} paddingRight={1} {...selection}>
-            <code
-              conceal={false}
-              fg={theme.text.base}
-              filetype={filetype(stringValue(props.input.path))}
-              syntaxStyle={syntax()}
-              content={code()}
-            />
-          </line_number>
+          <Show
+            when={markdown() && mdMode() === "render"}
+            fallback={
+              <line_number fg={theme.text.muted} minWidth={3} paddingRight={1} {...selection}>
+                <code
+                  conceal={false}
+                  fg={theme.text.base}
+                  filetype={filetype(stringValue(props.input.path))}
+                  syntaxStyle={syntax()}
+                  content={code()}
+                />
+              </line_number>
+            }
+          >
+            <MarkdownDiffPreview content={code()} />
+          </Show>
           <comment.Box at="write" />
           <Diagnostics diagnostics={props.metadata.diagnostics} filePath={stringValue(props.input.path) ?? ""} />
         </BlockTool>
@@ -4323,40 +4348,66 @@ function Edit(props: ToolProps) {
     return ctx.width > 120 ? "split" : "unified"
   })
 
+  const [mdMode, setMdMode] = createSignal<MarkdownDiffMode>("render")
+  const [mdLayout, setMdLayout] = createSignal<MarkdownDiffLayout>()
+  const effectiveMdLayout = createMemo<MarkdownDiffLayout>(
+    () => mdLayout() ?? (view() === "split" ? "split" : "inline"),
+  )
   const file = createMemo(() => parseApplyPatchFiles(props.metadata.files)[0])
   const path = createMemo(() => file()?.relativePath ?? stringValue(props.input.path))
+  const markdown = createMemo(() => isMarkdownFile(path()))
 
   return (
     <Switch>
       <Match when={file()}>
         {(item) => (
-          <BlockTool path={{ label: "← Edit", value: pathFormatter.format(path()) }} part={props.part}>
-            <box paddingLeft={1} paddingRight={1}>
-              <PatchDiff
-                diff={item().patch}
-                hunkFg={theme.diff.text.hunkHeader}
-                view={view()}
-                filetype={filetype(path())}
-                syntaxStyle={syntax()}
-                showLineNumbers={true}
-                width="100%"
-                wrapMode={ctx.diffWrapMode()}
-                fg={theme.text.base}
-                addedBg={theme.diff.background.added}
-                removedBg={theme.diff.background.removed}
-                contextBg={theme.diff.background.context}
-                addedSignColor={theme.diff.highlight.added}
-                removedSignColor={theme.diff.highlight.removed}
-                lineNumberFg={theme.diff.lineNumber.text}
-                lineNumberBg={theme.diff.background.context}
-                addedLineNumberBg={theme.diff.lineNumber.background.added}
-                removedLineNumberBg={theme.diff.lineNumber.background.removed}
-                selectedBg={theme.diff.background.selected}
-                selectedMarker={theme.diff.highlight.selected}
-                onSelectLines={(lines, anchor) => comment.open("edit", item().relativePath, lines, anchor)}
-              />
-              <comment.Box at="edit" />
-            </box>
+          <BlockTool
+            path={{ label: "← Edit", value: pathFormatter.format(path()) }}
+            right={
+              markdown() ? (
+                <MarkdownViewToggle
+                  mode={mdMode()}
+                  onChange={setMdMode}
+                  layout={effectiveMdLayout()}
+                  onLayoutChange={setMdLayout}
+                />
+              ) : undefined
+            }
+            part={props.part}
+          >
+            <Show
+              when={markdown() && mdMode() === "render"}
+              fallback={
+                <box paddingLeft={1} paddingRight={1}>
+                  <PatchDiff
+                    diff={item().patch}
+                    hunkFg={theme.diff.text.hunkHeader}
+                    view={view()}
+                    filetype={filetype(path())}
+                    syntaxStyle={syntax()}
+                    showLineNumbers={true}
+                    width="100%"
+                    wrapMode={ctx.diffWrapMode()}
+                    fg={theme.text.base}
+                    addedBg={theme.diff.background.added}
+                    removedBg={theme.diff.background.removed}
+                    contextBg={theme.diff.background.context}
+                    addedSignColor={theme.diff.highlight.added}
+                    removedSignColor={theme.diff.highlight.removed}
+                    lineNumberFg={theme.diff.lineNumber.text}
+                    lineNumberBg={theme.diff.background.context}
+                    addedLineNumberBg={theme.diff.lineNumber.background.added}
+                    removedLineNumberBg={theme.diff.lineNumber.background.removed}
+                    selectedBg={theme.diff.background.selected}
+                    selectedMarker={theme.diff.highlight.selected}
+                    onSelectLines={(lines, anchor) => comment.open("edit", item().relativePath, lines, anchor)}
+                  />
+                  <comment.Box at="edit" />
+                </box>
+              }
+            >
+              <MarkdownDiffPreview patch={item().patch} layout={effectiveMdLayout()} />
+            </Show>
             <Diagnostics diagnostics={props.metadata.diagnostics} filePath={stringValue(props.input.path) ?? ""} />
           </BlockTool>
         )}
@@ -4602,64 +4653,91 @@ function PatchedFiles(props: { files: ReturnType<typeof parseScriptChanges>; par
   return (
     <box flexDirection="column" gap={1}>
       <Index each={props.files}>
-        {(file) => (
-          <BlockTool
-            path={{
-              label: file().type === "add" ? "# Created" : file().type === "delete" ? "# Deleted" : "← Patched",
-              value: pathFormatter.format(file().relativePath),
-            }}
-            part={props.part}
-          >
-            <Show
-              when={file().type !== "delete" && file().patch.includes("@@")}
-              fallback={
-                <Show when={changeCounts(file())}>
-                  {(counts) => (
-                    <text>
-                      <Show when={counts().additions}>
-                        {(text) => <span style={{ fg: theme.diff.text.added }}>{text()}</span>}
-                      </Show>
-                      <Show when={counts().additions && counts().deletions}> </Show>
-                      <Show when={counts().deletions}>
-                        {(text) => <span style={{ fg: theme.diff.text.removed }}>{text()}</span>}
-                      </Show>
-                      {counts().unit}
-                    </text>
-                  )}
-                </Show>
+        {(file) => {
+          const [mdMode, setMdMode] = createSignal<MarkdownDiffMode>("render")
+          const [mdLayout, setMdLayout] = createSignal<MarkdownDiffLayout>()
+          const effectiveMdLayout = createMemo<MarkdownDiffLayout>(
+            () => mdLayout() ?? (view() === "split" ? "split" : "inline"),
+          )
+          const markdown = createMemo(
+            () => file().type !== "delete" && file().patch.includes("@@") && isMarkdownFile(file().relativePath),
+          )
+          return (
+            <BlockTool
+              path={{
+                label: file().type === "add" ? "# Created" : file().type === "delete" ? "# Deleted" : "← Patched",
+                value: pathFormatter.format(file().relativePath),
+              }}
+              right={
+                markdown() ? (
+                  <MarkdownViewToggle
+                    mode={mdMode()}
+                    onChange={setMdMode}
+                    layout={file().type === "add" ? undefined : effectiveMdLayout()}
+                    onLayoutChange={file().type === "add" ? undefined : setMdLayout}
+                  />
+                ) : undefined
               }
+              part={props.part}
             >
-              <box paddingLeft={1} paddingRight={1}>
-                <PatchDiff
-                  diff={file().patch}
-                  hunkFg={theme.diff.text.hunkHeader}
-                  view={view()}
-                  filetype={filetype(file().relativePath)}
-                  syntaxStyle={syntax()}
-                  showLineNumbers={true}
-                  width="100%"
-                  wrapMode={ctx.diffWrapMode()}
-                  fg={theme.text.base}
-                  addedBg={theme.diff.background.added}
-                  removedBg={theme.diff.background.removed}
-                  contextBg={theme.diff.background.context}
-                  addedSignColor={theme.diff.highlight.added}
-                  removedSignColor={theme.diff.highlight.removed}
-                  lineNumberFg={theme.diff.lineNumber.text}
-                  lineNumberBg={theme.diff.background.context}
-                  addedLineNumberBg={theme.diff.lineNumber.background.added}
-                  removedLineNumberBg={theme.diff.lineNumber.background.removed}
-                  selectedBg={theme.diff.background.selected}
-                  selectedMarker={theme.diff.highlight.selected}
-                  onSelectLines={(lines, anchor) =>
-                    comment.open(file().relativePath, file().relativePath, lines, anchor)
+              <Show
+                when={file().type !== "delete" && file().patch.includes("@@")}
+                fallback={
+                  <Show when={changeCounts(file())}>
+                    {(counts) => (
+                      <text>
+                        <Show when={counts().additions}>
+                          {(text) => <span style={{ fg: theme.diff.text.added }}>{text()}</span>}
+                        </Show>
+                        <Show when={counts().additions && counts().deletions}> </Show>
+                        <Show when={counts().deletions}>
+                          {(text) => <span style={{ fg: theme.diff.text.removed }}>{text()}</span>}
+                        </Show>
+                        {counts().unit}
+                      </text>
+                    )}
+                  </Show>
+                }
+              >
+                <Show
+                  when={markdown() && mdMode() === "render"}
+                  fallback={
+                    <box paddingLeft={1} paddingRight={1}>
+                      <PatchDiff
+                        diff={file().patch}
+                        hunkFg={theme.diff.text.hunkHeader}
+                        view={view()}
+                        filetype={filetype(file().relativePath)}
+                        syntaxStyle={syntax()}
+                        showLineNumbers={true}
+                        width="100%"
+                        wrapMode={ctx.diffWrapMode()}
+                        fg={theme.text.base}
+                        addedBg={theme.diff.background.added}
+                        removedBg={theme.diff.background.removed}
+                        contextBg={theme.diff.background.context}
+                        addedSignColor={theme.diff.highlight.added}
+                        removedSignColor={theme.diff.highlight.removed}
+                        lineNumberFg={theme.diff.lineNumber.text}
+                        lineNumberBg={theme.diff.background.context}
+                        addedLineNumberBg={theme.diff.lineNumber.background.added}
+                        removedLineNumberBg={theme.diff.lineNumber.background.removed}
+                        selectedBg={theme.diff.background.selected}
+                        selectedMarker={theme.diff.highlight.selected}
+                        onSelectLines={(lines, anchor) =>
+                          comment.open(file().relativePath, file().relativePath, lines, anchor)
+                        }
+                      />
+                      <comment.Box at={file().relativePath} />
+                    </box>
                   }
-                />
-                <comment.Box at={file().relativePath} />
-              </box>
-            </Show>
-          </BlockTool>
-        )}
+                >
+                  <MarkdownDiffPreview patch={file().patch} layout={effectiveMdLayout()} />
+                </Show>
+              </Show>
+            </BlockTool>
+          )
+        }}
       </Index>
     </box>
   )
