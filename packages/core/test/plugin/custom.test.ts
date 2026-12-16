@@ -310,6 +310,96 @@ it.effect("collects pull request links from the transcript without duplicates", 
     expect(CustomPullRequestsPlugin.parseStatus('{"state":"closed","draft":false,"merged":true}')).toBe("merged")
     expect(CustomPullRequestsPlugin.parseStatus('{"state":"closed","draft":false,"merged":false}')).toBe("closed")
     expect(CustomPullRequestsPlugin.parseStatus("not json")).toBeUndefined()
+    expect(
+      CustomPullRequestsPlugin.parseDetail(
+        "https://github.com/acme/app/pull/12",
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                number: 12,
+                title: "Fix sidebar preview",
+                state: "OPEN",
+                isDraft: false,
+                merged: false,
+                body: "## Summary\nPreview PRs natively",
+                author: { login: "sharun" },
+                headRefName: "pr-preview",
+                baseRefName: "dev",
+                additions: 42,
+                deletions: 7,
+                changedFiles: 3,
+                updatedAt: "2026-12-16T00:00:00Z",
+                comments: { totalCount: 1 },
+                reviewThreads: {
+                  nodes: [
+                    {
+                      id: "thread_open",
+                      isResolved: false,
+                      isOutdated: false,
+                      path: "src/app.tsx",
+                      line: 42,
+                      originalLine: 40,
+                      comments: {
+                        totalCount: 2,
+                        nodes: [
+                          {
+                            author: { login: "reviewer" },
+                            body: "Avoid recreating handler",
+                            url: "https://github.com/acme/app/pull/12#discussion_r1",
+                            createdAt: "2026-12-16T01:00:00Z",
+                          },
+                        ],
+                      },
+                    },
+                    {
+                      id: "thread_done",
+                      isResolved: true,
+                      isOutdated: true,
+                      path: "src/old.tsx",
+                      line: null,
+                      originalLine: 10,
+                      comments: { totalCount: 1, nodes: [] },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        }),
+      ),
+    ).toEqual({
+      url: "https://github.com/acme/app/pull/12",
+      number: 12,
+      title: "Fix sidebar preview",
+      status: "open",
+      author: "sharun",
+      headRef: "pr-preview",
+      baseRef: "dev",
+      body: "## Summary\nPreview PRs natively",
+      additions: 42,
+      deletions: 7,
+      changedFiles: 3,
+      comments: 4,
+      updatedAt: "2026-12-16T00:00:00Z",
+      unresolvedThreads: [
+        {
+          id: "thread_open",
+          path: "src/app.tsx",
+          line: 42,
+          outdated: false,
+          comments: [
+            {
+              author: "reviewer",
+              body: "Avoid recreating handler",
+              url: "https://github.com/acme/app/pull/12#discussion_r1",
+              createdAt: "2026-12-16T01:00:00Z",
+            },
+          ],
+        },
+      ],
+    })
+    expect(CustomPullRequestsPlugin.parseDetail("https://github.com/acme/app/pull/12", "not json")).toBeUndefined()
   }),
 )
 
