@@ -25,9 +25,9 @@ import { useTuiPaths, useTuiTerminalEnvironment } from "../../context/runtime"
 import { Spinner, SPINNER_FRAMES } from "../../component/spinner"
 import { PatchDiff } from "../../component/patch-diff"
 import {
-  isMarkdownFile,
   MarkdownDiffPreview,
   MarkdownViewToggle,
+  richDiffFormat,
   type MarkdownDiffLayout,
   type MarkdownDiffMode,
 } from "../../component/markdown-diff-toggle"
@@ -3896,7 +3896,7 @@ function Write(props: ToolProps) {
       .map((text, index): PatchLine => ({ kind: "add", text, newLine: index + 1 })),
   )
   const [mdMode, setMdMode] = createSignal<MarkdownDiffMode>("render")
-  const markdown = createMemo(() => isMarkdownFile(stringValue(props.input.path)))
+  const format = createMemo(() => richDiffFormat(stringValue(props.input.path), code()))
   const comment = useDiffComment()
   const selection = createLineSelection({
     select: () => (lines, anchor) =>
@@ -3912,11 +3912,11 @@ function Write(props: ToolProps) {
       <Match when={props.part.state.status === "completed"}>
         <BlockTool
           path={{ label: "# Wrote", value: pathFormatter.format(stringValue(props.input.path)) }}
-          right={markdown() ? <MarkdownViewToggle mode={mdMode()} onChange={setMdMode} /> : undefined}
+          right={format() ? <MarkdownViewToggle format={format()} mode={mdMode()} onChange={setMdMode} /> : undefined}
           part={props.part}
         >
           <Show
-            when={markdown() && mdMode() === "render"}
+            when={format() && mdMode() === "render"}
             fallback={
               <line_number fg={theme.text.muted} minWidth={3} paddingRight={1} {...selection}>
                 <code
@@ -3929,7 +3929,7 @@ function Write(props: ToolProps) {
               </line_number>
             }
           >
-            <MarkdownDiffPreview content={code()} />
+            <MarkdownDiffPreview format={format()} content={code()} />
           </Show>
           <comment.Box at="write" />
           <Diagnostics diagnostics={props.metadata.diagnostics} filePath={stringValue(props.input.path) ?? ""} />
@@ -4360,7 +4360,7 @@ function Edit(props: ToolProps) {
   )
   const file = createMemo(() => parseApplyPatchFiles(props.metadata.files)[0])
   const path = createMemo(() => file()?.relativePath ?? stringValue(props.input.path))
-  const markdown = createMemo(() => isMarkdownFile(path()))
+  const format = createMemo(() => richDiffFormat(path(), file()?.patch))
 
   return (
     <Switch>
@@ -4369,8 +4369,9 @@ function Edit(props: ToolProps) {
           <BlockTool
             path={{ label: "← Edit", value: pathFormatter.format(path()) }}
             right={
-              markdown() ? (
+              format() ? (
                 <MarkdownViewToggle
+                  format={format()}
                   mode={mdMode()}
                   onChange={setMdMode}
                   layout={effectiveMdLayout()}
@@ -4381,7 +4382,7 @@ function Edit(props: ToolProps) {
             part={props.part}
           >
             <Show
-              when={markdown() && mdMode() === "render"}
+              when={format() && mdMode() === "render"}
               fallback={
                 <box paddingLeft={1} paddingRight={1}>
                   <PatchDiff
@@ -4411,7 +4412,7 @@ function Edit(props: ToolProps) {
                 </box>
               }
             >
-              <MarkdownDiffPreview patch={item().patch} layout={effectiveMdLayout()} />
+              <MarkdownDiffPreview format={format()} patch={item().patch} layout={effectiveMdLayout()} />
             </Show>
             <Diagnostics diagnostics={props.metadata.diagnostics} filePath={stringValue(props.input.path) ?? ""} />
           </BlockTool>
@@ -4664,8 +4665,10 @@ function PatchedFiles(props: { files: ReturnType<typeof parseScriptChanges>; par
           const effectiveMdLayout = createMemo<MarkdownDiffLayout>(
             () => mdLayout() ?? (view() === "split" ? "split" : "inline"),
           )
-          const markdown = createMemo(
-            () => file().type !== "delete" && file().patch.includes("@@") && isMarkdownFile(file().relativePath),
+          const format = createMemo(() =>
+            file().type !== "delete" && file().patch.includes("@@")
+              ? richDiffFormat(file().relativePath, file().patch)
+              : undefined,
           )
           return (
             <BlockTool
@@ -4674,8 +4677,9 @@ function PatchedFiles(props: { files: ReturnType<typeof parseScriptChanges>; par
                 value: pathFormatter.format(file().relativePath),
               }}
               right={
-                markdown() ? (
+                format() ? (
                   <MarkdownViewToggle
+                    format={format()}
                     mode={mdMode()}
                     onChange={setMdMode}
                     layout={file().type === "add" ? undefined : effectiveMdLayout()}
@@ -4705,7 +4709,7 @@ function PatchedFiles(props: { files: ReturnType<typeof parseScriptChanges>; par
                 }
               >
                 <Show
-                  when={markdown() && mdMode() === "render"}
+                  when={format() && mdMode() === "render"}
                   fallback={
                     <box paddingLeft={1} paddingRight={1}>
                       <PatchDiff
@@ -4737,7 +4741,7 @@ function PatchedFiles(props: { files: ReturnType<typeof parseScriptChanges>; par
                     </box>
                   }
                 >
-                  <MarkdownDiffPreview patch={file().patch} layout={effectiveMdLayout()} />
+                  <MarkdownDiffPreview format={format()} patch={file().patch} layout={effectiveMdLayout()} />
                 </Show>
               </Show>
             </BlockTool>

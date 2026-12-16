@@ -115,13 +115,13 @@ Session tabs are vertical by default in the TUI (`tabs.layout`) and desktop app 
 
 The expanded vertical rail uses a T3 Code–style layout while horizontal tabs remain upstream:
 
-- **Action bar below threads**: wide `+ New` button with a compact `⌕` search button on the right.
-- **Compact 1-line rows**: threads in the TUI's starting project render flat at the top with no header; threads from other projects group below under colored project headers. Each row shows the status indicator, single-line truncated title (with rename shimmer and unread glow), and live relative age (`now`, `7m`, `2h`, `3d`; swaps to `✕` on hover for idle tabs).
-- **Lifecycle sections**: optional `PINNED` at the top (persisted locally, toggled from the right-click menu), main open threads sorted recent-first with working tabs sunk to the bottom, and a bottom-docked `SETTLED` section (always open; middle-click or `✕` settles a thread, clicking a settled thread views it without moving it back, and it returns automatically only if it starts working again; middle-click or `✕` inside `SETTLED` closes it).
+- **Action bar below threads**: wide `+ New` button with a compact search button on the right.
+- **Compact 1-line rows**: threads in the TUI's starting project render flat at the top with no header; threads from other projects group below under colored project headers. Each row shows the status indicator, single-line truncated title (with rename shimmer and unread glow), and live relative age (`now`, `7m`, `2h`, `3d`; swaps to a close button on hover for idle tabs).
+- **Lifecycle sections**: optional `PINNED` at the top (persisted locally, toggled from the right-click menu), main open threads sorted recent-first with working tabs sunk to the bottom, and a bottom-docked `SETTLED` section (always open; middle-click or hover close settles a thread, clicking a settled thread views it without moving it back, and it returns automatically only if it starts working again; middle-click or hover close inside `SETTLED` closes it).
 
 ## Tab Background Job Markers (TUI)
 
-In the vertical tab rail, persistent background jobs (not one-off foreground shell commands) render Octicon Nerd Font markers when nothing else (busy, attention, unread) takes the indicator: `\uf489` for a background shell and `\uf44f` for a background Code Mode job. In the expanded rail, a subagent with a running background job stays visible in the subtree and carries the marker on its own row instead of the parent tab (compact vertical tabs roll it up to the parent).
+In the vertical tab rail, persistent background jobs (not one-off foreground shell commands) render distinct Nerd Font markers for background shells and background Code Mode jobs when nothing else (busy, attention, unread) takes the indicator. In the expanded rail, a subagent with a running background job stays visible in the subtree and carries the marker on its own row instead of the parent tab (compact vertical tabs roll it up to the parent).
 
 ## Subagent List Order (TUI)
 
@@ -133,9 +133,9 @@ The vertical tab subtree lists these sessions, oldest first by `time.created`:
 
 The subagent picker lists all children, oldest first by `time.created`.
 
-## Markdown MD / Raw Diff Toggle (TUI)
+## Markdown & Jira Wiki Rich Diff Toggle (TUI)
 
-Markdown file writes, edits, and patches default to a rendered rich diff (green/red left bars and diff tints on added/removed markdown blocks) with a GitHub-style `MD | Raw` toggle in the top right of the tool header, plus a Nerd Font inline/side-by-side (`\ueb57 | \ueb56`) toggle alongside it when viewing edits in `MD` mode.
+Markdown files and Jira wiki files (`.jira`, `.wiki`, or `.txt` files containing Jira wiki syntax) default to a rendered rich diff (green/red left bars and diff tints on added/removed blocks) with a rendered/raw icon toggle in the top right of the tool header, plus an inline/side-by-side toggle alongside it when viewing edits.
 
 ## Auto Unified Diff for One-Sided Patches (TUI)
 

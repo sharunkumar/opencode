@@ -8,9 +8,13 @@ import { SplitBorder } from "../ui/border"
 
 export type MarkdownDiffMode = "raw" | "render"
 export type MarkdownDiffLayout = "inline" | "split"
+export type RichDiffFormat = "markdown" | "jira"
 
 const ICON_INLINE = "\ueb57"
 const ICON_SPLIT = "\ueb56"
+const ICON_MARKDOWN = "\uf48a"
+const ICON_JIRA = "\ue75c"
+const ICON_RAW = "\uf44f"
 
 export type MarkdownDiffBlock =
   | { readonly kind: "context" | "add" | "remove"; readonly content: string }
@@ -20,6 +24,108 @@ export type MarkdownDiffBlock =
 export function isMarkdownFile(filePath: string | undefined): boolean {
   if (!filePath) return false
   return /\.(md|mdx|markdown)$/i.test(filePath)
+}
+
+const JIRA_WIKI_SIGNAL =
+  /(?:^h[1-6]\.\s|\{(?:code(?::[^}\n]*)?|noformat|quote|panel(?::[^}\n]*)?)\}|\{\{[^}\n]+\}\}|^\|\|[^|\n]+\|\||\[[^\]|\n]+\|https?:\/\/[^\]\n]+\])/m
+
+export function richDiffFormat(filePath: string | undefined, text?: string): RichDiffFormat | undefined {
+  if (!filePath) return undefined
+  if (isMarkdownFile(filePath)) return "markdown"
+  if (/\.(jira|wiki)$/i.test(filePath)) return "jira"
+  if (/\.txt$/i.test(filePath) && text) {
+    const sample = text
+      .split("\n")
+      .map((line) => (/^[+ -]/.test(line) ? line.slice(1) : line))
+      .join("\n")
+    if (JIRA_WIKI_SIGNAL.test(sample)) return "jira"
+  }
+  return undefined
+}
+
+/** Converts common Jira wiki markup into GitHub-flavored Markdown for OpenTUI rendering. */
+export function jiraWikiToMarkdown(input: string): string {
+  const codeBlocks: string[] = []
+  const stash = (block: string) => {
+    const id = codeBlocks.push(block) - 1
+    return `\u0000CODE_${id}\u0000`
+  }
+
+  let text = input.replace(
+    /\{code(?::([^}\n]+))?\}\r?\n?([\s\S]*?)\r?\n?\{code\}/g,
+    (_, lang: string | undefined, body: string) => {
+      const cleanLang = (lang ?? "")
+        .split("|")[0]
+        .replace(/^language=/, "")
+        .trim()
+      return stash(`\`\`\`${cleanLang}\n${body}\n\`\`\``)
+    },
+  )
+  text = text.replace(/\{noformat\}\r?\n?([\s\S]*?)\r?\n?\{noformat\}/g, (_, body: string) =>
+    stash(`\`\`\`\n${body}\n\`\`\``),
+  )
+  text = text.replace(/\{quote\}\r?\n?([\s\S]*?)\r?\n?\{quote\}/g, (_, body: string) =>
+    body
+      .split("\n")
+      .map((line) => `> ${line}`)
+      .join("\n"),
+  )
+  text = text.replace(
+    /\{panel(?::[^}\n]*title=([^|}\n]+)[^}\n]*)?\}\r?\n?([\s\S]*?)\r?\n?\{panel\}/g,
+    (_, title, body) => (title ? `**${String(title).trim()}**\n\n${String(body)}` : String(body)),
+  )
+
+  const lines = text.split("\n")
+  const out: string[] = []
+  for (const rawLine of lines) {
+    if (rawLine.includes("\u0000CODE_")) {
+      out.push(rawLine)
+      continue
+    }
+    const heading = /^h([1-6])\.\s+(.*)$/.exec(rawLine)
+    if (heading) {
+      out.push(`${"#".repeat(Number(heading[1]))} ${convertInlineJira(heading[2])}`)
+      continue
+    }
+    const tableHeader = /^\|\|(.+)\|\|\s*$/.exec(rawLine)
+    if (tableHeader) {
+      const cols = tableHeader[1].split("||").map((c) => convertInlineJira(c.trim()))
+      out.push(`| ${cols.join(" | ")} |`)
+      out.push(`| ${cols.map(() => "---").join(" | ")} |`)
+      continue
+    }
+    const tableRow = /^\|(.+)\|\s*$/.exec(rawLine)
+    if (tableRow) {
+      const cols = tableRow[1].split("|").map((c) => convertInlineJira(c.trim()))
+      out.push(`| ${cols.join(" | ")} |`)
+      continue
+    }
+    const bullet = /^(\*{1,4})\s+(.*)$/.exec(rawLine)
+    if (bullet) {
+      out.push(`${"  ".repeat(bullet[1].length - 1)}- ${convertInlineJira(bullet[2])}`)
+      continue
+    }
+    const numbered = /^(#{1,4})\s+(.*)$/.exec(rawLine)
+    if (numbered) {
+      out.push(`${"  ".repeat(numbered[1].length - 1)}1. ${convertInlineJira(numbered[2])}`)
+      continue
+    }
+    out.push(convertInlineJira(rawLine))
+  }
+
+  return out.join("\n").replace(/\u0000CODE_(\d+)\u0000/g, (_, idx) => codeBlocks[Number(idx)] ?? "")
+}
+
+function convertInlineJira(line: string): string {
+  const inlineCode: string[] = []
+  let s = line.replace(/\{\{([^}\n]+)\}\}/g, (_, code: string) => {
+    const id = inlineCode.push(`\`${code}\``) - 1
+    return `\u0000INLINE_${id}\u0000`
+  })
+  s = s.replace(/\[([^\]|\n]+)\|([^\]\n]+)\]/g, "[$1]($2)")
+  s = s.replace(/(^|[\s(])\*([^*\s](?:[^*\n]*?[^*\s])?)\*(?=$|[\s.,;:!?)])/g, "$1**$2**")
+  s = s.replace(/(^|[\s(])_([^_\s](?:[^_\n]*?[^_\s])?)_(?=$|[\s.,;:!?)])/g, "$1*$2*")
+  return s.replace(/\u0000INLINE_(\d+)\u0000/g, (_, idx) => inlineCode[Number(idx)] ?? "")
 }
 
 /** Splits a unified diff patch into contiguous context, removed, and added markdown blocks. */
@@ -79,6 +185,7 @@ export function markdownDiffBlocks(patch: string, layout: MarkdownDiffLayout = "
 }
 
 export function MarkdownViewToggle(props: {
+  format?: RichDiffFormat
   mode: MarkdownDiffMode
   onChange: (mode: MarkdownDiffMode) => void
   layout?: MarkdownDiffLayout
@@ -138,17 +245,28 @@ export function MarkdownViewToggle(props: {
         </box>
       </Show>
       <box flexDirection="row" flexShrink={0} backgroundColor={idleBg()}>
-        <Tab id="mode-render" active={props.mode === "render"} label="MD" onSelect={() => props.onChange("render")} />
-        <Tab id="mode-raw" active={props.mode === "raw"} label="Raw" onSelect={() => props.onChange("raw")} />
+        <Tab
+          id="mode-render"
+          active={props.mode === "render"}
+          label={props.format === "jira" ? ICON_JIRA : ICON_MARKDOWN}
+          onSelect={() => props.onChange("render")}
+        />
+        <Tab id="mode-raw" active={props.mode === "raw"} label={ICON_RAW} onSelect={() => props.onChange("raw")} />
       </box>
     </box>
   )
 }
 
-export function MarkdownDiffPreview(props: { content?: string; patch?: string; layout?: MarkdownDiffLayout }) {
+export function MarkdownDiffPreview(props: {
+  format?: RichDiffFormat
+  content?: string
+  patch?: string
+  layout?: MarkdownDiffLayout
+}) {
   const theme = useTheme()
   const { currentSyntax: syntax } = useThemes()
   const plugins = usePlugin()
+  const toMarkdown = (text: string) => (props.format === "jira" ? jiraWikiToMarkdown(text) : text)
   const blocks = createMemo((): MarkdownDiffBlock[] => {
     if (props.patch !== undefined) return markdownDiffBlocks(props.patch, props.layout ?? "inline")
     return props.content ? [{ kind: "context", content: props.content }] : []
@@ -158,7 +276,7 @@ export function MarkdownDiffPreview(props: { content?: string; patch?: string; l
     <markdown
       syntaxStyle={syntax()}
       renderBlock={plugins.markdown()}
-      content={content}
+      content={toMarkdown(content)}
       tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
       conceal={true}
       fg={theme.markdown.text}
