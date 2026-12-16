@@ -37,6 +37,25 @@ export function splitAddedPatch(patch: string, size: number): AddedPatchChunk[] 
   })
 }
 
+/** True when a patch only adds or only removes lines (no context or opposite-side lines), so split view would leave one half empty. */
+export function isOneSidedPatch(patch: string): boolean {
+  let hasOld = false
+  let hasNew = false
+  let hunk = false
+  for (const line of patch.split("\n")) {
+    if (line.startsWith("@@ ")) {
+      hunk = true
+      continue
+    }
+    if (!hunk) continue
+    if (line[0] === " ") return false
+    if (line[0] === "-") hasOld = true
+    if (line[0] === "+") hasNew = true
+    if (hasOld && hasNew) return false
+  }
+  return hasOld !== hasNew
+}
+
 export interface PatchLine {
   readonly kind: "add" | "remove" | "context"
   readonly text: string

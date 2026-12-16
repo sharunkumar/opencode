@@ -133,6 +133,10 @@ The vertical tab subtree lists these sessions, oldest first by `time.created`:
 
 The subagent picker lists all children, oldest first by `time.created`.
 
+## Auto Unified Diff for One-Sided Patches (TUI)
+
+`PatchDiff` (`packages/tui/src/component/patch-diff.tsx`) automatically falls back from `split` to `unified` view when a patch only adds or only removes lines (created/deleted files), matching Sublime Merge's auto diff mode instead of rendering an empty half.
+
 ## Diff Line Comments (TUI)
 
 Drag down the line numbers of an edit, patch, or write block in the chat to select lines, as on GitHub. The TUI sends a comment on the selected lines to the session as a prompt.

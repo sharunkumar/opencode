@@ -14,7 +14,7 @@ import {
 import type { JSX } from "@opentui/solid"
 import { useRenderer } from "@opentui/solid"
 import { batch, createMemo, createSignal, For, onCleanup, Show, splitProps } from "solid-js"
-import { splitAddedPatch, splitPatchHunks, type AddedPatchChunk, type PatchLine } from "../util/diff"
+import { isOneSidedPatch, splitAddedPatch, splitPatchHunks, type AddedPatchChunk, type PatchLine } from "../util/diff"
 import { createLineSelection, diffLineSource, type LineAnchor } from "./line-selection"
 
 export interface PatchDiffRef {
@@ -61,6 +61,9 @@ export function PatchDiff(props: Props) {
     source: diffLineSource,
   })
   const hunks = createMemo(() => splitPatchHunks(local.diff))
+  const effectiveView = createMemo(() =>
+    diffProps.view === "split" && isOneSidedPatch(local.diff) ? "unified" : diffProps.view,
+  )
   const chunks = createMemo(() => {
     if (!local.scroll) return
     const result = splitAddedPatch(local.diff, VIRTUAL_CHUNK_LINES)
@@ -109,6 +112,7 @@ export function PatchDiff(props: Props) {
               </Show>
               <diff
                 {...diffProps}
+                view={effectiveView()}
                 {...mouse}
                 ref={(node: DiffRenderable) => register(index(), node)}
                 diff={hunk.patch}
@@ -125,7 +129,7 @@ export function PatchDiff(props: Props) {
         <VirtualAddedPatch
           chunks={items()}
           scroll={local.scroll!}
-          diffProps={diffProps}
+          diffProps={{ ...diffProps, view: effectiveView() }}
           mouse={mouse}
           lineNumberBg={local.lineNumberBg}
           gutter={gutter()}
