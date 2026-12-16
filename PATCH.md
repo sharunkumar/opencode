@@ -119,9 +119,9 @@ The expanded vertical rail (`packages/tui/src/component/custom-session-tabs.tsx`
 - **Compact 1-line rows**: Threads in the TUI's starting project render flat at the top with no header; threads from other projects group below under colored project headers. Each 1-line row shows the status indicator, single-line truncated title (with rename shimmer and unread glow), and live relative age (`now`, `7m`, `2h`, `3d`; swaps to `✕` on hover for idle tabs).
 - **Lifecycle sections**: optional `PINNED` at the top (persisted via TUI storage, toggled from the right-click menu), main open threads grouped by project (active recent-first with working/shell tabs sunk to the bottom), and a bottom-docked `SETTLED` section (always open; middle-clicking or clicking `✕` settles a thread, clicking a settled thread views it without moving it back, and it automatically returns only if it starts working again; middle-click or `✕` in `SETTLED` closes it).
 
-## Tab Shell Marker (TUI)
+## Tab Background Job Markers (TUI)
 
-In the vertical tab rail (`custom-session-tabs.tsx`), a tab shows `$` in the indicator while a shell of its session runs and nothing else (busy, attention, unread) takes the indicator. In the expanded vertical rail, a subagent with a running shell stays visible in the subtree and carries `$` on its own row instead of the parent tab (compact vertical tabs still roll `$` up to the parent).
+In the vertical tab rail (`custom-session-tabs.tsx`), background/persistent jobs from `data.job.list` (not one-off foreground shell commands) render Octicon Nerd Font markers when nothing else (busy, attention, unread) takes the indicator: `\uf489` for a background shell and `\uf44f` for a background Code Mode job. In the expanded vertical rail, a subagent with a running background job stays visible in the subtree and carries the marker on its own row instead of the parent tab (compact vertical tabs still roll it up to the parent).
 
 ## Subagent List Order (TUI)
 

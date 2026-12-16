@@ -88,8 +88,16 @@ type CustomTabsPrefs = {
 
 type ContextController = ReturnType<typeof useSessionTabs>
 
+export type BackgroundJobKind = "shell" | "codemode"
+
+const BG_JOB_ICONS: Record<BackgroundJobKind, string> = {
+  shell: "\uf489",
+  codemode: "\uf44f",
+}
+
 export type CustomSessionTabsStatus = SessionTabsStatus & {
   shell?: boolean
+  bgJob?: BackgroundJobKind
 }
 
 export const EMPTY_CUSTOM_SESSION_TAB_STATUS: CustomSessionTabsStatus = {
@@ -165,7 +173,8 @@ function TabIndicator(props: {
     if (runs()) return spinner().frames[0]
     if (props.label === "+") return "+"
     if (props.status.unread || fading()) return TAB_UNREAD_MARKERS[props.unreadMarker ?? "small-dot"]
-    if (props.status.shell) return "$"
+    if (props.status.bgJob) return BG_JOB_ICONS[props.status.bgJob]
+    if (props.status.shell) return BG_JOB_ICONS.shell
     return props.idleLabel ?? ""
   }
   return (
@@ -521,10 +530,23 @@ export function CustomVerticalSessionTabs(
     const session = data?.session.get(sessionID)
     return session?.time.updated ?? session?.time.created ?? 0
   }
-  const hasRunningShell = (sessionID: string) => {
+  const backgroundJobKind = (sessionID: string): BackgroundJobKind | undefined => {
     const fixture = tabs.childShell?.(sessionID)
-    if (fixture !== undefined) return fixture
-    return data?.shell.listBySession(sessionID).some((shell) => shell.status === "running") ?? false
+    if (fixture !== undefined) return fixture ? "shell" : undefined
+    if (!data) return undefined
+    const jobs = data.job
+      .list(data.session.root(sessionID))
+      .filter((job) => job.sessionID === sessionID && job.status === "running")
+    if (jobs.some((job) => job.kind === "shell")) return "shell"
+    if (jobs.some((job) => job.kind === "codemode")) return "codemode"
+    return undefined
+  }
+  const treeBackgroundJobKind = (rootID: string): BackgroundJobKind | undefined => {
+    if (!data) return undefined
+    const jobs = data.job.list(rootID).filter((job) => job.status === "running")
+    if (jobs.some((job) => job.kind === "shell")) return "shell"
+    if (jobs.some((job) => job.kind === "codemode")) return "codemode"
+    return undefined
   }
   const children = (sessionID: string) => {
     const fixture = tabs.children?.(sessionID)
@@ -542,7 +564,7 @@ export function CustomVerticalSessionTabs(
         if (!data) return false
         if (data.session.status(session.id) === "running") return true
         if (data.session.pending.list(session.id).some((item) => item.type !== "synthetic")) return true
-        if (hasRunningShell(session.id)) return true
+        if (backgroundJobKind(session.id) !== undefined) return true
         if ((data.session.permission.list(session.id)?.length ?? 0) > 0) return true
         return (data.session.form.list(session.id)?.length ?? 0) > 0
       }),
@@ -577,7 +599,7 @@ export function CustomVerticalSessionTabs(
   const isWorking = (sessionID: string) => {
     const s = statuses().get(sessionID)
     if (!s) return false
-    return Boolean(s.runs || (s.shell && !s.attention))
+    return Boolean(s.runs || (treeBackgroundJobKind(sessionID) && !s.attention))
   }
 
   // Automatically bring a settled thread back to Threads if it starts working again.
@@ -735,11 +757,11 @@ export function CustomVerticalSessionTabs(
       return level === 0 ? foreground() : glowTextColor(foreground(), glowColor(), charIndex, titleWidth(), level)
     }
 
-    const indicatorStatus = createMemo(() =>
-      childRows().some((child) => hasRunningShell(child.sessionID))
-        ? { ...status(), shell: hasRunningShell(tab.sessionID) }
-        : status(),
-    )
+    const indicatorStatus = createMemo(() => ({
+      ...status(),
+      shell: false,
+      bgJob: backgroundJobKind(tab.sessionID),
+    }))
 
     onCleanup(() => boxes.delete(tab.sessionID))
 
@@ -873,7 +895,7 @@ export function CustomVerticalSessionTabs(
         <For each={childRows()}>
           {(child) => {
             const viewing = () => tabs.viewing?.() === child.sessionID
-            const childShell = () => hasRunningShell(child.sessionID)
+            const childBgJob = () => backgroundJobKind(child.sessionID)
             const childTitle = () =>
               tabs.childTitle?.(child.sessionID) ?? data?.session.get(child.sessionID)?.title ?? "Untitled session"
             return (
@@ -881,7 +903,7 @@ export function CustomVerticalSessionTabs(
                 width="100%"
                 height={1}
                 flexDirection="row"
-                paddingLeft={childShell() ? 1 : 3}
+                paddingLeft={childBgJob() ? 1 : 3}
                 paddingRight={1}
                 backgroundColor={viewing() ? actionHovered() : background()}
                 onMouseUp={(event) => {
@@ -889,10 +911,12 @@ export function CustomVerticalSessionTabs(
                   tabs.selectChild?.(child.sessionID)
                 }}
               >
-                <Show when={childShell()}>
-                  <text fg={viewing() ? theme.text.base : theme.text.muted} selectable={false}>
-                    {"$ "}
-                  </text>
+                <Show when={childBgJob()}>
+                  {(kind) => (
+                    <text fg={viewing() ? theme.text.base : theme.text.muted} selectable={false}>
+                      {BG_JOB_ICONS[kind()] + " "}
+                    </text>
+                  )}
                 </Show>
                 <text
                   fg={viewing() ? theme.text.base : theme.text.muted}
@@ -1102,7 +1126,7 @@ export function CustomVerticalSessionTabs(
                           centered
                           selected={selected()}
                           width={width()}
-                          status={status()}
+                          status={{ ...status(), shell: false, bgJob: treeBackgroundJobKind(tab.sessionID) }}
                           label={sessionTabNumberLabel(index())}
                           idleLabel={Locale.graphemes(title().trimStart())[0] ?? "U"}
                           color={
