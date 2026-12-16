@@ -117,8 +117,40 @@ export function flattenShowGroup(group: ShowGroup): ShowMedia[] {
   return out
 }
 
-/** A script that ran more shells than this shows them as one group, expanded on click. */
-export const SHELL_GROUP_THRESHOLD = 3
+/** A script that ran more calls of the same tool than this shows them as one group, expanded on click. */
+export const EXECUTE_GROUP_THRESHOLD = 3
+export const SHELL_GROUP_THRESHOLD = EXECUTE_GROUP_THRESHOLD
+
+export type ExecuteCallItem =
+  | { readonly kind: "call"; readonly call: ExecuteCall }
+  | { readonly kind: "group"; readonly tool: string; readonly calls: readonly ExecuteCall[] }
+
+export function groupExecuteCalls(
+  calls: readonly ExecuteCall[],
+  threshold = EXECUTE_GROUP_THRESHOLD,
+): ExecuteCallItem[] {
+  const byTool = new Map<string, ExecuteCall[]>()
+  for (const call of calls) {
+    const key = canonicalToolName(call.tool)
+    const bucket = byTool.get(key)
+    if (bucket) bucket.push(call)
+    else byTool.set(key, [call])
+  }
+  const emitted = new Set<string>()
+  const result: ExecuteCallItem[] = []
+  for (const call of calls) {
+    const key = canonicalToolName(call.tool)
+    const bucket = byTool.get(key)!
+    if (bucket.length <= threshold) {
+      result.push({ kind: "call", call })
+      continue
+    }
+    if (emitted.has(key)) continue
+    emitted.add(key)
+    result.push({ kind: "group", tool: key, calls: bucket })
+  }
+  return result
+}
 
 export function groupShellCalls(calls: readonly ExecuteCall[]) {
   const shells = calls.filter((call) => canonicalToolName(call.tool) === "shell")

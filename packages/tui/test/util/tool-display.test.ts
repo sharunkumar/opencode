@@ -5,6 +5,7 @@ import {
   executeCalls,
   finiteNumber,
   flattenShowGroup,
+  groupExecuteCalls,
   groupShellCalls,
   parseShowGroup,
   parseShowMedia,
@@ -73,6 +74,20 @@ describe("parseShowMedia", () => {
     expect(parseShowMedia({ uri: "file:///tmp/a.png", mime: "image/png", name: "x", kind: "audio" })).toBeUndefined()
     expect(parseShowMedia({ mime: "image/png", name: "x", kind: "image" })).toBeUndefined()
     expect(parseShowMedia(undefined)).toBeUndefined()
+  })
+})
+
+describe("groupExecuteCalls", () => {
+  test("folds any tool called more than 3 times into one group at its first position", () => {
+    const glob = { tool: "glob", status: "completed" as const }
+    const read = (i: number) => ({ tool: "read", status: "completed" as const, input: { path: `f${i}.ts` } })
+    const grep = { tool: "grep", status: "completed" as const }
+    const items = groupExecuteCalls([glob, read(1), read(2), grep, read(3), read(4)])
+    expect(items).toEqual([
+      { kind: "call", call: glob },
+      { kind: "group", tool: "read", calls: [read(1), read(2), read(3), read(4)] },
+      { kind: "call", call: grep },
+    ])
   })
 })
 

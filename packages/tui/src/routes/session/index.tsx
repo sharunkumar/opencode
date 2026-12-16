@@ -65,7 +65,7 @@ import { FilePath } from "../../ui/file-path"
 import {
   canonicalToolName,
   executeCalls,
-  groupShellCalls,
+  groupExecuteCalls,
   executeCallSummary,
   fitExecuteCallSummary,
   finiteNumber,
@@ -4205,8 +4205,8 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
 const shellStatus = (status: ExecuteCall["status"]): "running" | "completed" | "error" =>
   status === "interrupted" ? "error" : status
 
-// A script's shells, folded into one row that expands into the blocks they render as.
-function ShellGroup(props: { calls: readonly ExecuteCall[] }) {
+// Many calls of the same tool in a script, folded into one row that expands on click.
+function ExecuteCallGroup(props: { tool: string; calls: readonly ExecuteCall[] }) {
   const theme = useTheme()
   const renderer = useRenderer()
   const [expanded, setExpanded] = createSignal(false)
@@ -4214,7 +4214,10 @@ function ShellGroup(props: { calls: readonly ExecuteCall[] }) {
   const failed = createMemo(() => props.calls.filter((call) => call.status === "error").length)
   const color = createMemo(() => (failed() ? theme.text.feedback.error.base : theme.text.muted))
   const label = createMemo(() => {
-    const count = `${props.calls.length} shell${props.calls.length === 1 ? "" : "s"}`
+    const noun = /^[a-z]+$/.test(props.tool)
+      ? `${props.tool}${props.calls.length === 1 ? "" : "s"}`
+      : `${props.tool} call${props.calls.length === 1 ? "" : "s"}`
+    const count = `${props.calls.length} ${noun}`
     const errors = failed() === 0 ? "" : ` · ${failed()} failed`
     return expanded() ? count + errors : `${count}${errors} · click to show`
   })
@@ -4253,8 +4256,8 @@ function Execute(props: ToolProps) {
   const dialog = useDialog()
   const isLoading = createMemo(() => props.part.state.status === "streaming" || props.part.state.status === "running")
   const calls = createMemo(() => executeCalls(props.metadata.toolCalls))
-  // A script that ran many shells shows them as one group, so a fan-out does not bury the rest of the transcript.
-  const shells = createMemo(() => groupShellCalls(calls()))
+  // Any tool called more than 3 times in a script folds into one collapsible group so fan-outs don't flood the chat.
+  const grouped = createMemo(() => groupExecuteCalls(calls()))
   // Previews the script showed, in the order it showed them, drawn as one strip like a read image.
   const shows = createMemo(() =>
     calls().flatMap((call) => {
@@ -4267,9 +4270,6 @@ function Execute(props: ToolProps) {
       const group = parseShowGroup(call.metadata?.showGroup)
       return group === undefined ? [] : [group]
     }),
-  )
-  const rows = createMemo(() =>
-    shells().grouped ? calls().filter((call) => canonicalToolName(call.tool) !== "shell") : calls(),
   )
   // One block per change a script made, in order; a change past the size cap or to a binary file has no patch.
   const files = createMemo(() => parseScriptChanges(props.metadata.files))
@@ -4297,10 +4297,15 @@ function Execute(props: ToolProps) {
       >
         execute
       </InlineTool>
-      <Index each={rows()}>{(call) => <ExecuteCallView call={call} />}</Index>
-      <Show when={shells().grouped}>
-        <ShellGroup calls={shells().shells} />
-      </Show>
+      <For each={grouped()}>
+        {(item) =>
+          item.kind === "group" ? (
+            <ExecuteCallGroup tool={item.tool} calls={item.calls} />
+          ) : (
+            <ExecuteCallView call={() => item.call} />
+          )
+        }
+      </For>
       <Show when={shows().length > 0}>
         <ShowMediaStrip shows={shows()} />
       </Show>

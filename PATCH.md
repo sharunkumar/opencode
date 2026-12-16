@@ -79,9 +79,11 @@ An agent can set `thinking: "show" | "hide"` in `opencode.json` (`agents.<id>.th
 
 An agent without an explicit `color` gets a stable color derived from its id.
 
-## Code Mode Shell Rows
+## Code Mode Shell Rows & Generic Tool Grouping
 
 Inside `execute`, a `tools.shell(...)` call renders like a direct `shell` call: its command, a spinner while it runs, and streamed output by shell ID. The durable tool runner preserves `context.progress` updates emitted during the `start` phase.
+
+Any tool called more than 3 times inside an `execute` script (`read`, `shell`, `grep`, etc.) folds into a single collapsible summary row (e.g. `42 reads · click to show`) at its first appearance.
 
 ## No Default Shell and Execute Timeout
 
