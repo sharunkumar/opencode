@@ -2,28 +2,44 @@ export * as CustomPullRequests from "./custom-pull-requests.js"
 
 import { Schema } from "effect"
 import { Rpc } from "./rpc.js"
+import { optional } from "./schema.js"
 import { Session } from "./session.js"
 
 export const Status = Schema.Literals(["open", "draft", "merged", "closed"])
 export type Status = typeof Status.Type
 
+export interface Summary extends Schema.Schema.Type<typeof Summary> {}
+export const Summary = Schema.Struct({
+  url: Schema.String,
+  label: Schema.String,
+  status: Status.pipe(optional),
+  title: Schema.String.pipe(optional),
+  updatedAt: Schema.String.pipe(optional),
+})
+
+export interface ReviewComment extends Schema.Schema.Type<typeof ReviewComment> {}
 export const ReviewComment = Schema.Struct({
   author: Schema.String,
+  bot: Schema.Boolean.pipe(optional),
+  avatarUrl: Schema.String.pipe(optional),
   body: Schema.String,
   url: Schema.String,
   createdAt: Schema.String,
 })
-export type ReviewComment = typeof ReviewComment.Type
 
+export interface ReviewThread extends Schema.Schema.Type<typeof ReviewThread> {}
 export const ReviewThread = Schema.Struct({
   id: Schema.String,
   path: Schema.String,
-  line: Schema.optional(Schema.Number),
+  line: Schema.Number.pipe(optional),
   outdated: Schema.Boolean,
+  patch: Schema.String.pipe(optional),
+  excerpt: Schema.String,
   comments: Schema.Array(ReviewComment),
+  more: Schema.Number.pipe(optional),
 })
-export type ReviewThread = typeof ReviewThread.Type
 
+export interface Detail extends Schema.Schema.Type<typeof Detail> {}
 export const Detail = Schema.Struct({
   url: Schema.String,
   number: Schema.Number,
@@ -38,23 +54,27 @@ export const Detail = Schema.Struct({
   changedFiles: Schema.Number,
   comments: Schema.Number,
   updatedAt: Schema.String,
-  unresolvedThreads: Schema.Array(ReviewThread),
+  unresolved: Schema.Number,
+  threads: Schema.Array(ReviewThread),
 })
-export type Detail = typeof Detail.Type
 
-const ListInput = Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Session.ID }))
+const ListInput = Schema.toStandardSchemaV1(
+  Schema.Struct({ sessionID: Session.ID, wait: Schema.Boolean.pipe(optional) }),
+)
 const ListOutput = Schema.toStandardSchemaV1(
   Schema.Struct({
-    pullRequests: Schema.Array(
-      Schema.Struct({ url: Schema.String, label: Schema.String, status: Schema.optional(Status) }),
-    ),
+    pullRequests: Schema.Array(Summary),
+    pending: Schema.Boolean,
   }),
 )
 
-const GetInput = Schema.toStandardSchemaV1(
-  Schema.Struct({ url: Schema.String, force: Schema.optional(Schema.Boolean) }),
+const GetInput = Schema.toStandardSchemaV1(Schema.Struct({ url: Schema.String, fresh: Schema.Boolean.pipe(optional) }))
+const GetOutput = Schema.toStandardSchemaV1(
+  Schema.Struct({
+    pullRequest: Detail.pipe(optional),
+    stale: Schema.Boolean,
+  }),
 )
-const GetOutput = Schema.toStandardSchemaV1(Schema.Struct({ pullRequest: Schema.optional(Detail) }))
 
 export const Contract = Rpc.define({
   id: "custom-pull-requests",

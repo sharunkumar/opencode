@@ -310,66 +310,70 @@ it.effect("collects pull request links from the transcript without duplicates", 
     expect(CustomPullRequestsPlugin.parseStatus('{"state":"closed","draft":false,"merged":true}')).toBe("merged")
     expect(CustomPullRequestsPlugin.parseStatus('{"state":"closed","draft":false,"merged":false}')).toBe("closed")
     expect(CustomPullRequestsPlugin.parseStatus("not json")).toBeUndefined()
-    expect(
-      CustomPullRequestsPlugin.parseDetail(
-        "https://github.com/acme/app/pull/12",
-        JSON.stringify({
-          data: {
-            repository: {
-              pullRequest: {
-                number: 12,
-                title: "Fix sidebar preview",
-                state: "OPEN",
-                isDraft: false,
-                merged: false,
-                body: "## Summary\nPreview PRs natively",
-                author: { login: "sharun" },
-                headRefName: "pr-preview",
-                baseRefName: "dev",
-                additions: 42,
-                deletions: 7,
-                changedFiles: 3,
-                updatedAt: "2026-12-16T00:00:00Z",
-                comments: { totalCount: 1 },
-                reviewThreads: {
-                  nodes: [
-                    {
-                      id: "thread_open",
-                      isResolved: false,
-                      isOutdated: false,
-                      path: "src/app.tsx",
-                      line: 42,
-                      originalLine: 40,
-                      comments: {
-                        totalCount: 2,
-                        nodes: [
-                          {
-                            author: { login: "reviewer" },
-                            body: "Avoid recreating handler",
-                            url: "https://github.com/acme/app/pull/12#discussion_r1",
-                            createdAt: "2026-12-16T01:00:00Z",
-                          },
-                        ],
-                      },
-                    },
-                    {
-                      id: "thread_done",
-                      isResolved: true,
-                      isOutdated: true,
-                      path: "src/old.tsx",
-                      line: null,
-                      originalLine: 10,
-                      comments: { totalCount: 1, nodes: [] },
-                    },
-                  ],
-                },
+    const built = CustomPullRequestsPlugin.summaryQuery([
+      "https://github.com/acme/app/pull/12",
+      "https://github.com/acme/app/pull/99",
+    ])
+    expect(built?.entries.map((e) => e.alias)).toEqual(["p0", "p1"])
+    const summaries = CustomPullRequestsPlugin.parseSummaries(
+      built!.entries,
+      JSON.stringify({
+        data: {
+          p0: {
+            pullRequest: {
+              number: 12,
+              title: "Fix sidebar preview",
+              state: "OPEN",
+              isDraft: false,
+              merged: false,
+              updatedAt: "2026-12-16T00:00:00Z",
+            },
+          },
+          p1: { pullRequest: null },
+        },
+        errors: [{ message: "Could not resolve to a PullRequest with the number of 99." }],
+      }),
+    )
+    expect(summaries?.get("https://github.com/acme/app/pull/12")).toEqual({
+      url: "https://github.com/acme/app/pull/12",
+      label: "acme/app#12",
+      status: "open",
+      title: "Fix sidebar preview",
+      updatedAt: "2026-12-16T00:00:00Z",
+    })
+    expect(summaries?.get("https://github.com/acme/app/pull/99")).toBeUndefined()
+
+    const meta = CustomPullRequestsPlugin.parseDetailMeta(
+      JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              number: 12,
+              title: "Fix sidebar preview",
+              state: "OPEN",
+              isDraft: false,
+              merged: false,
+              body: "<!-- hidden -->\n## Summary\nPreview PRs natively",
+              author: { login: "sharun" },
+              headRefName: "pr-preview",
+              baseRefName: "dev",
+              additions: 42,
+              deletions: 7,
+              changedFiles: 3,
+              updatedAt: "2026-12-16T00:00:00Z",
+              comments: { totalCount: 1 },
+              reviewThreads: {
+                nodes: [
+                  { id: "thread_open", isResolved: false, comments: { totalCount: 2 } },
+                  { id: "thread_done", isResolved: true, comments: { totalCount: 1 } },
+                ],
               },
             },
           },
-        }),
-      ),
-    ).toEqual({
-      url: "https://github.com/acme/app/pull/12",
+        },
+      }),
+    )
+    expect(meta).toEqual({
       number: 12,
       title: "Fix sidebar preview",
       status: "open",
@@ -382,24 +386,200 @@ it.effect("collects pull request links from the transcript without duplicates", 
       changedFiles: 3,
       comments: 4,
       updatedAt: "2026-12-16T00:00:00Z",
-      unresolvedThreads: [
-        {
-          id: "thread_open",
-          path: "src/app.tsx",
-          line: 42,
-          outdated: false,
-          comments: [
+      unresolved: 1,
+      unresolvedIDs: ["thread_open"],
+    })
+    expect(CustomPullRequestsPlugin.parseDetailMeta("not json")).toBeUndefined()
+
+    const threads = CustomPullRequestsPlugin.parseDetailThreads(
+      JSON.stringify({
+        data: {
+          nodes: [
             {
-              author: "reviewer",
-              body: "Avoid recreating handler",
-              url: "https://github.com/acme/app/pull/12#discussion_r1",
-              createdAt: "2026-12-16T01:00:00Z",
+              id: "thread_open",
+              path: "src/app.tsx",
+              line: 42,
+              originalLine: 40,
+              isOutdated: false,
+              first: {
+                nodes: [{ diffHunk: "@@ -37,6 +37,6 @@\n line37\n line38\n line39\n-old40\n+new40\n line41" }],
+              },
+              comments: {
+                totalCount: 12,
+                nodes: [
+                  {
+                    author: { login: "robodev", __typename: "Bot" },
+                    body: "<!-- swt_pr_reviewer -->\n[![Design System SUGGESTION](https://img.shields.io/badge/a-b)]\nAvoid recreating handler",
+                    url: "https://github.com/acme/app/pull/12#discussion_r1",
+                    createdAt: "2026-12-16T01:00:00Z",
+                  },
+                ],
+              },
             },
           ],
         },
-      ],
-    })
-    expect(CustomPullRequestsPlugin.parseDetail("https://github.com/acme/app/pull/12", "not json")).toBeUndefined()
+      }),
+    )
+    expect(threads).toEqual([
+      {
+        id: "thread_open",
+        path: "src/app.tsx",
+        line: 42,
+        outdated: false,
+        patch: "--- a/src/app.tsx\n+++ b/src/app.tsx\n@@ -39,3 +39,3 @@\n line39\n-old40\n+new40\n line41\n",
+        excerpt: "[`Design System SUGGESTION`]",
+        comments: [
+          {
+            author: "robodev",
+            bot: true,
+            body: "[`Design System SUGGESTION`]\nAvoid recreating handler",
+            url: "https://github.com/acme/app/pull/12#discussion_r1",
+            createdAt: "2026-12-16T01:00:00Z",
+          },
+        ],
+        more: 11,
+      },
+    ])
+  }),
+)
+
+it.effect("cleans GitHub Markdown HTML in linear time without touching code blocks", () =>
+  Effect.sync(() => {
+    const sample = [
+      "<!-- swt_pr_reviewer -->",
+      "<details><summary>Prompt for AI Agents</summary>",
+      "huge nested <details><summary>inner</summary>secret</details> body",
+      "</details>",
+      '<sub>Focus: thermo</sub> <a href="https://example.com/apply" target="_blank">Apply fix</a>',
+      "```html",
+      "<!-- keep inside fence -->",
+      "<details><summary>keep</summary></details>",
+      "```",
+      'Inline `<span>keep</span>` and <img alt="Badge" src="x.svg">',
+    ].join("\n")
+    const cleaned = CustomPullRequestsPlugin.cleanMarkdown(sample)
+    expect(cleaned).not.toContain("swt_pr_reviewer")
+    expect(cleaned).not.toContain("secret")
+    expect(cleaned).toContain("▸ Prompt for AI Agents")
+    expect(cleaned).toContain("*Focus: thermo* [Apply fix](https://example.com/apply)")
+    expect(cleaned).toContain("<!-- keep inside fence -->")
+    expect(cleaned).toContain("`<span>keep</span>`")
+    expect(cleaned).toContain("`Badge`")
+
+    const hostile = "<a href='x'".repeat(100_000)
+    const start = performance.now()
+    CustomPullRequestsPlugin.cleanMarkdown(hostile)
+    expect(performance.now() - start).toBeLessThan(200)
+  }),
+)
+
+it.effect("batches per-host PR summaries, deduplicates concurrent list calls, and scans incrementally", () =>
+  Effect.gen(function* () {
+    const calls: Array<{ host: string; kind: string; query: string }> = []
+    let messages: SessionMessage.Info[] = [
+      SessionMessage.User.make({
+        id: SessionMessage.ID.make("msg_001"),
+        type: "user",
+        text: "check https://github.com/acme/app/pull/12 and https://github.com/acme/app/pull/13",
+        files: [],
+        agents: [],
+        time: { created: DateTime.makeUnsafe(0) },
+      }),
+    ]
+    const reader: CustomPullRequestsPlugin.SessionReader = {
+      messages: (input) =>
+        Effect.sync(() => {
+          const ordered = input.order === "desc" ? [...messages].reverse() : messages
+          if (!input.cursor) return ordered.slice(0, input.limit ?? 200)
+          const idx = ordered.findIndex((m) => m.id === input.cursor!.id)
+          if (idx === -1) return []
+          return ordered.slice(idx + 1, idx + 1 + (input.limit ?? 200))
+        }),
+    }
+    const store = CustomPullRequestsPlugin.createPullRequestStore((host, query, kind) =>
+      Effect.gen(function* () {
+        calls.push({ host, kind, query })
+        yield* Effect.yieldNow
+        if (kind === "summaries") {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              data: {
+                p0: {
+                  pullRequest: {
+                    number: 12,
+                    title: "PR 12",
+                    state: "OPEN",
+                    isDraft: false,
+                    merged: false,
+                    updatedAt: "2026-12-16T00:00:00Z",
+                  },
+                },
+                p1: {
+                  pullRequest: {
+                    number: 13,
+                    title: "PR 13",
+                    state: "MERGED",
+                    isDraft: false,
+                    merged: true,
+                    updatedAt: "2026-12-16T00:00:00Z",
+                  },
+                },
+              },
+            }),
+          }
+        }
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            data: {
+              repository: {
+                pullRequest: {
+                  number: 12,
+                  title: "PR 12",
+                  state: "OPEN",
+                  isDraft: false,
+                  merged: false,
+                  body: "hello",
+                  author: { login: "sharun" },
+                  headRefName: "feat",
+                  baseRefName: "dev",
+                  additions: 1,
+                  deletions: 0,
+                  changedFiles: 1,
+                  updatedAt: "2026-12-16T00:00:00Z",
+                  comments: { totalCount: 0 },
+                  reviewThreads: { nodes: [] },
+                },
+              },
+            },
+          }),
+        }
+      }),
+    )
+
+    const sessionID = Session.ID.make("ses_pr_batch")
+    const results = yield* Effect.forEach(
+      Array.from({ length: 10 }, () => sessionID),
+      (id) => store.list(reader, ["github.com"], id, true),
+      { concurrency: "unbounded" },
+    )
+    expect(calls.filter((c) => c.kind === "summaries")).toHaveLength(1)
+    expect(results[0]!.pullRequests.map((p) => p.status)).toEqual(["open", "merged"])
+
+    // Revert: message msg_001 replaced with msg_002 referencing only PR 13
+    messages = [
+      SessionMessage.User.make({
+        id: SessionMessage.ID.make("msg_002"),
+        type: "user",
+        text: "only https://github.com/acme/app/pull/13",
+        files: [],
+        agents: [],
+        time: { created: DateTime.makeUnsafe(10) },
+      }),
+    ]
+    const afterRevert = yield* store.list(reader, ["github.com"], sessionID, false)
+    expect(afterRevert.pullRequests.map((p) => p.label)).toEqual(["acme/app#13"])
   }),
 )
 
