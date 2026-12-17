@@ -580,6 +580,31 @@ it.effect("batches per-host PR summaries, deduplicates concurrent list calls, an
     ]
     const afterRevert = yield* store.list(reader, ["github.com"], sessionID, false)
     expect(afterRevert.pullRequests.map((p) => p.label)).toEqual(["acme/app#13"])
+
+    const overrides = CustomPullRequestsPlugin.createMemoryOverrideStore()
+    const added = yield* store.add(
+      reader,
+      ["github.com"],
+      overrides,
+      sessionID,
+      "https://github.com/acme/app/pull/12/files",
+    )
+    expect(added?.pullRequests.map((p) => p.label)).toEqual(["acme/app#13", "acme/app#12"])
+
+    const removed = yield* store.remove(
+      reader,
+      ["github.com"],
+      overrides,
+      sessionID,
+      "https://github.com/acme/app/pull/13",
+    )
+    expect(removed.removed).toBe(true)
+    expect(removed.pullRequests.map((p) => p.label)).toEqual(["acme/app#12"])
+
+    // Overrides are scoped per session
+    const otherSession = Session.ID.make("ses_pr_other")
+    const otherList = yield* store.list(reader, ["github.com"], otherSession, false, overrides)
+    expect(otherList.pullRequests.map((p) => p.label)).toEqual(["acme/app#13"])
   }),
 )
 

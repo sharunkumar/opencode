@@ -7,8 +7,10 @@ import { SessionMessage as SessionMessageSchema } from "@opencode/schema/session
 import { AppProcess } from "@opencode/util/process"
 import { Clock, Deferred, Effect, Option, Schema, Semaphore } from "effect"
 import { ChildProcess } from "effect/process"
+import { KeyedMutex } from "../../effect/keyed-mutex.js"
 import { Session } from "../../session.js"
 import { SessionMessage } from "../../session/message.js"
+import { toolFailure } from "../../tool/runtime.js"
 import {
   cleanMarkdown,
   detailMetaQuery,
@@ -48,6 +50,15 @@ const GhPull = Schema.fromJsonString(
   }),
 )
 
+const SessionOverrides = Schema.Struct({
+  added: Schema.Array(Schema.String),
+  removed: Schema.Array(Schema.String),
+})
+type SessionOverrides = typeof SessionOverrides.Type
+const decodeOverrides = Schema.decodeUnknownOption(SessionOverrides)
+const EMPTY_OVERRIDES: SessionOverrides = { added: [], removed: [] }
+const STORAGE_PREFIX = "session:"
+
 const OPEN_TTL_MS = 2 * 60_000
 const CLOSED_TTL_MS = 30 * 60_000
 const FAIL_BASE_MS = 5 * 60_000
@@ -73,6 +84,27 @@ export type GhRunner = (
 ) => Effect.Effect<{ readonly exitCode: number; readonly stdout: string } | undefined>
 
 export type SessionReader = Pick<Session.Interface, "messages">
+
+export interface OverrideStore {
+  readonly read: (sessionID: SessionSchema.ID) => Effect.Effect<SessionOverrides>
+  readonly write: (sessionID: SessionSchema.ID, next: SessionOverrides) => Effect.Effect<void>
+}
+
+export function createMemoryOverrideStore(): OverrideStore {
+  const data = new Map<string, SessionOverrides>()
+  return {
+    read: (sessionID) => Effect.sync(() => data.get(sessionID) ?? EMPTY_OVERRIDES),
+    write: (sessionID, next) =>
+      Effect.sync(() => {
+        if (next.added.length === 0 && next.removed.length === 0) data.delete(sessionID)
+        else data.set(sessionID, next)
+      }),
+  }
+}
+
+export function normalizePullRequestUrl(input: string) {
+  return extractPullRequestsFromText(input)[0]
+}
 
 function touchLru<K, V>(map: Map<K, V>, key: K, value: V, limit: number) {
   map.delete(key)
@@ -122,6 +154,7 @@ export function createPullRequestStore(runGh: GhRunner) {
   const summaries = new Map<string, Cached<CustomPullRequests.Summary>>()
   const details = new Map<string, Cached<CustomPullRequests.Detail>>()
   const inflight = new Map<string, Deferred.Deferred<void>>()
+  const overrideLocks = KeyedMutex.makeUnsafe<string>()
   const gh = Semaphore.makeUnsafe(2)
   const preloadLock = Semaphore.makeUnsafe(1)
 
@@ -407,10 +440,30 @@ export function createPullRequestStore(runGh: GhRunner) {
     hosts: ReadonlyArray<string>,
     sessionID: SessionSchema.ID,
     wait?: boolean,
+    overrides?: OverrideStore,
   ) {
     const index = yield* scanSession(reader, sessionID)
+    const custom = overrides ? yield* overrides.read(sessionID) : EMPTY_OVERRIDES
     const hostSet = new Set(hosts)
-    const matching = [...index.prs.entries()].filter(([, meta]) => hostSet.has(meta.host))
+    const removedSet = new Set(custom.removed)
+    const merged = new Map<string, { readonly host: string; readonly label: string; readonly seen: number }>()
+
+    for (const [url, meta] of index.prs.entries()) {
+      if (hostSet.has(meta.host) && !removedSet.has(url)) merged.set(url, meta)
+    }
+    let addedSeq = index.seq
+    for (const rawUrl of custom.added) {
+      if (removedSet.has(rawUrl) || merged.has(rawUrl)) continue
+      const parsed = parsePullRequestUrl(rawUrl)
+      if (!parsed) continue
+      merged.set(rawUrl, {
+        host: parsed.host,
+        label: `${parsed.owner}/${parsed.repo}#${parsed.number}`,
+        seen: ++addedSeq,
+      })
+    }
+
+    const matching = [...merged.entries()]
     const now = yield* Clock.currentTimeMillis
 
     const byHost = new Map<string, string[]>()
@@ -452,14 +505,15 @@ export function createPullRequestStore(runGh: GhRunner) {
   })
 
   const get = Effect.fn("CustomPullRequests.get")(function* (url: string, fresh?: boolean) {
+    const normalized = normalizePullRequestUrl(url)?.url ?? url
     const now = yield* Clock.currentTimeMillis
-    const cached = getLru(details, url)
-    const summary = getLru(summaries, url)?.value
+    const cached = getLru(details, normalized)
+    const summary = getLru(summaries, normalized)?.value
 
     if (fresh) {
-      const deferred = yield* startDetailFetch(url, false)
+      const deferred = yield* startDetailFetch(normalized, false)
       if (deferred) yield* Deferred.await(deferred).pipe(Effect.timeoutOption("15 seconds"))
-      const next = getLru(details, url)?.value
+      const next = getLru(details, normalized)?.value
       return { ...(next ? { pullRequest: next } : {}), stale: false }
     }
 
@@ -471,11 +525,58 @@ export function createPullRequestStore(runGh: GhRunner) {
       return { stale: false }
     }
 
-    yield* startDetailFetch(url, false)
+    yield* startDetailFetch(normalized, false)
     return { stale: true }
   })
 
-  return { list, get }
+  const add = Effect.fn("CustomPullRequests.add")(function* (
+    reader: SessionReader,
+    hosts: ReadonlyArray<string>,
+    overrides: OverrideStore,
+    sessionID: SessionSchema.ID,
+    rawUrl: string,
+  ) {
+    const ref = normalizePullRequestUrl(rawUrl)
+    if (!ref) return undefined
+    yield* overrideLocks.withLock(sessionID)(
+      Effect.gen(function* () {
+        const current = yield* overrides.read(sessionID)
+        const removed = current.removed.filter((item) => item !== ref.url)
+        const added = current.added.includes(ref.url) ? current.added : [...current.added, ref.url]
+        yield* overrides.write(sessionID, { added, removed })
+      }),
+    )
+    const listed = yield* list(reader, hosts, sessionID, true, overrides)
+    const added = listed.pullRequests.find((item) => item.url === ref.url) ?? { url: ref.url, label: ref.label }
+    return { pullRequests: listed.pullRequests, added }
+  })
+
+  const remove = Effect.fn("CustomPullRequests.remove")(function* (
+    reader: SessionReader,
+    hosts: ReadonlyArray<string>,
+    overrides: OverrideStore,
+    sessionID: SessionSchema.ID,
+    rawUrl: string,
+  ) {
+    const ref = normalizePullRequestUrl(rawUrl)
+    const target = ref?.url ?? rawUrl.trim()
+    let removed = false
+    yield* overrideLocks.withLock(sessionID)(
+      Effect.gen(function* () {
+        const current = yield* overrides.read(sessionID)
+        const added = current.added.filter((item) => item !== target)
+        const wasAdded = added.length !== current.added.length
+        const alreadyRemoved = current.removed.includes(target)
+        const nextRemoved = alreadyRemoved ? current.removed : [...current.removed, target]
+        removed = wasAdded || !alreadyRemoved
+        yield* overrides.write(sessionID, { added, removed: nextRemoved })
+      }),
+    )
+    const listed = yield* list(reader, hosts, sessionID, false, overrides)
+    return { pullRequests: listed.pullRequests, removed }
+  })
+
+  return { list, get, add, remove }
 }
 
 // Process-wide store so caches and singleflight state are shared across every Location, worktree, and thread.
@@ -503,6 +604,29 @@ function getSharedStore(processes: AppProcess.Interface) {
   return sharedStore
 }
 
+const ToolInput = Schema.Struct({
+  action: Schema.Literals(["list", "get", "add", "remove"]).annotate({
+    description:
+      "list: list PRs tracked for the session. get: read full PR details and unresolved review threads for a URL. add: add a PR URL to the session's sidebar list. remove: hide/remove a PR URL from the session's sidebar list.",
+  }),
+  sessionID: Schema.optionalKey(SessionSchema.ID).annotate({
+    description: "Target session ID. Defaults to the current session.",
+  }),
+  url: Schema.optionalKey(Schema.String).annotate({
+    description: "GitHub or GitHub Enterprise pull request URL (required for get, add, and remove).",
+  }),
+  fresh: Schema.optionalKey(Schema.Boolean).annotate({
+    description: "For get: bypass cache and fetch latest PR details from GitHub.",
+  }),
+})
+
+const ToolOutput = Schema.Struct({
+  pullRequests: Schema.optionalKey(Schema.Array(CustomPullRequests.Summary)),
+  pullRequest: Schema.optionalKey(CustomPullRequests.Detail),
+  added: Schema.optionalKey(CustomPullRequests.Summary),
+  removed: Schema.optionalKey(Schema.Boolean),
+})
+
 // Lists pull request URLs written by the user or in an assistant reply. Tool calls, reasoning,
 // and other transcript noise are ignored. `hosts` adds GitHub Enterprise hosts; github.com is always recognized.
 export const Plugin = define({
@@ -513,10 +637,101 @@ export const Plugin = define({
     const sessions = yield* Session.Service
     const store = getSharedStore(processes)
 
-    yield* ctx.rpc
+    const overrides: OverrideStore = {
+      read: (sessionID) =>
+        ctx.storage.get(STORAGE_PREFIX + sessionID).pipe(
+          Effect.map((raw) => Option.getOrUndefined(decodeOverrides(raw)) ?? EMPTY_OVERRIDES),
+          Effect.catch(() => Effect.succeed(EMPTY_OVERRIDES)),
+        ),
+      write: (sessionID, next) =>
+        (next.added.length === 0 && next.removed.length === 0
+          ? ctx.storage.remove(STORAGE_PREFIX + sessionID)
+          : ctx.storage.set(STORAGE_PREFIX + sessionID, next)
+        ).pipe(Effect.catch(() => Effect.void)),
+    }
+
+    let emitChanged: (sessionID: SessionSchema.ID) => Effect.Effect<void> = () => Effect.void
+
+    const rpc = yield* ctx.rpc
       .register(CustomPullRequests.Contract, {
-        list: (input) => store.list(sessions, hosts, input.sessionID, input.wait).pipe(Effect.orDie),
+        list: (input) => store.list(sessions, hosts, input.sessionID, input.wait, overrides).pipe(Effect.orDie),
         get: (input) => store.get(input.url, input.fresh).pipe(Effect.orDie),
+        add: (input) =>
+          Effect.gen(function* () {
+            const res = yield* store.add(sessions, hosts, overrides, input.sessionID, input.url)
+            if (!res) {
+              const listed = yield* store.list(sessions, hosts, input.sessionID, false, overrides)
+              return { pullRequests: listed.pullRequests }
+            }
+            yield* emitChanged(input.sessionID)
+            return res
+          }).pipe(Effect.orDie),
+        remove: (input) =>
+          Effect.gen(function* () {
+            const res = yield* store.remove(sessions, hosts, overrides, input.sessionID, input.url)
+            yield* emitChanged(input.sessionID)
+            return res
+          }).pipe(Effect.orDie),
+      })
+      .pipe(Effect.orDie)
+
+    emitChanged = (sessionID) => rpc.events.emit("changed", { sessionID }).pipe(Effect.ignore)
+
+    yield* ctx.tool
+      .transform((editor) => {
+        editor.add({
+          name: "pull_requests",
+          description:
+            "Manage and inspect pull requests tracked in a session's Pull Requests sidebar (per-session list with shared GitHub metadata cache): list tracked PRs, read cached PR details and unresolved review threads, or add/remove PR URLs for the session.",
+          input: ToolInput,
+          output: ToolOutput,
+          options: { namespace: "opencode", codemode: true },
+          execute: (input, context) =>
+            Effect.gen(function* () {
+              const sessionID = input.sessionID ?? context.sessionID
+              if (input.action === "list") {
+                const listed = yield* store.list(sessions, hosts, sessionID, true, overrides)
+                const lines =
+                  listed.pullRequests.length === 0
+                    ? [`No pull requests tracked for ${sessionID}.`]
+                    : listed.pullRequests.map(
+                        (pr) =>
+                          `- ${pr.label}${pr.status ? ` [${pr.status}]` : ""}${pr.title ? ` ${pr.title}` : ""} (${pr.url})`,
+                      )
+                return { output: { pullRequests: listed.pullRequests }, content: lines.join("\n") }
+              }
+
+              if (!input.url) {
+                return yield* Effect.fail(new Error(`url is required for action "${input.action}"`))
+              }
+
+              if (input.action === "get") {
+                const res = yield* store.get(input.url, input.fresh)
+                const detail = res.pullRequest ?? (yield* store.get(input.url, true)).pullRequest
+                if (!detail)
+                  return yield* Effect.fail(new Error(`Unable to fetch pull request details for ${input.url}`))
+                const header = `${detail.title} (#${detail.number}, ${detail.status}) by @${detail.author} (${detail.headRef} -> ${detail.baseRef}, +${detail.additions} -${detail.deletions}, ${detail.changedFiles} files, ${detail.unresolved} unresolved review threads)`
+                return { output: { pullRequest: detail }, content: `${header}\n${detail.url}` }
+              }
+
+              if (input.action === "add") {
+                const res = yield* store.add(sessions, hosts, overrides, sessionID, input.url)
+                if (!res) return yield* Effect.fail(new Error(`Not a recognized pull request URL: ${input.url}`))
+                yield* rpc.events.emit("changed", { sessionID }).pipe(Effect.ignore)
+                return {
+                  output: { pullRequests: res.pullRequests, added: res.added },
+                  content: `Added ${res.added.label} (${res.added.url}) to ${sessionID}.`,
+                }
+              }
+
+              const res = yield* store.remove(sessions, hosts, overrides, sessionID, input.url)
+              yield* rpc.events.emit("changed", { sessionID }).pipe(Effect.ignore)
+              return {
+                output: { pullRequests: res.pullRequests, removed: res.removed },
+                content: `Removed ${input.url} from ${sessionID}.`,
+              }
+            }).pipe(Effect.mapError(toolFailure("pull_requests failed"))),
+        })
       })
       .pipe(Effect.orDie)
   }),

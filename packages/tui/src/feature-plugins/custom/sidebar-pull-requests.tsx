@@ -44,6 +44,7 @@ function createPullRequestStore(context: Plugin.Context): PullRequestStore {
     context.data.on("session.execution.failed", bump),
     context.data.on("session.execution.interrupted", bump),
     context.data.on("server.connected", () => setState("epoch", (n) => n + 1)),
+    rpc.events.on("changed", (event) => setState("turn", event.data.sessionID, (n = 0) => n + 1)),
   ]
 
   const keyFor = (sessionID: string) => `${state.epoch}:${state.turn[sessionID] ?? 0}`
@@ -155,6 +156,16 @@ function createPullRequestStore(context: Plugin.Context): PullRequestStore {
     })()
   }
 
+  const removeFromSession = (sessionID: string, url: string, directory: string | undefined): Promise<void> => {
+    const options = directory ? { location: { directory } } : undefined
+    return rpc
+      .remove({ sessionID, url }, options)
+      .then((res) => {
+        applyList(sessionID, keyFor(sessionID), res.pullRequests)
+      })
+      .catch(() => undefined)
+  }
+
   return {
     keyFor,
     urlsFor: (sessionID) => state.sessions[sessionID]?.urls ?? [],
@@ -164,6 +175,7 @@ function createPullRequestStore(context: Plugin.Context): PullRequestStore {
     refreshSession,
     prefetch,
     loadDetail,
+    removeFromSession,
     dispose: () => disposers.reverse().forEach((cleanup) => cleanup()),
   }
 }
@@ -226,7 +238,13 @@ export function SidebarPullRequests(props: { context: Plugin.Context; sessionID:
                     event.stopPropagation()
                     const label = item()?.label ?? url
                     dialog.replace(() => (
-                      <DialogPullRequest store={props.store} url={url} label={label} directory={directory()} />
+                      <DialogPullRequest
+                        store={props.store}
+                        sessionID={props.sessionID}
+                        url={url}
+                        label={label}
+                        directory={directory()}
+                      />
                     ))
                   }}
                 >

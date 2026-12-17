@@ -76,11 +76,31 @@ const GetOutput = Schema.toStandardSchemaV1(
   }),
 )
 
+const MutateInput = Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Session.ID, url: Schema.String }))
+const AddOutput = Schema.toStandardSchemaV1(
+  Schema.Struct({
+    pullRequests: Schema.Array(Summary),
+    added: Summary.pipe(optional),
+  }),
+)
+const RemoveOutput = Schema.toStandardSchemaV1(
+  Schema.Struct({
+    pullRequests: Schema.Array(Summary),
+    removed: Schema.Boolean,
+  }),
+)
+
+const ChangedEvent = Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Session.ID }))
+
 export const Contract = Rpc.define({
   id: "custom-pull-requests",
   methods: {
     list: { input: ListInput, output: ListOutput },
     get: { input: GetInput, output: GetOutput },
+    add: { input: MutateInput, output: AddOutput },
+    remove: { input: MutateInput, output: RemoveOutput },
   },
-  events: {},
+  events: {
+    changed: { schema: ChangedEvent },
+  },
 })

@@ -110,6 +110,7 @@ export interface PullRequestDialogStore {
   readonly detail: (url: string) => CustomPullRequests.Detail | undefined
   readonly refreshing: (url: string) => boolean
   readonly loadDetail: (url: string, directory: string | undefined, fresh: boolean) => Promise<void>
+  readonly removeFromSession: (sessionID: string, url: string, directory: string | undefined) => Promise<void>
 }
 
 function relativeTime(iso: string): string {
@@ -128,6 +129,7 @@ function relativeTime(iso: string): string {
 
 export function DialogPullRequest(props: {
   store: PullRequestDialogStore
+  sessionID: string
   url: string
   label: string
   directory?: string
@@ -228,6 +230,13 @@ export function DialogPullRequest(props: {
     void props.store.loadDetail(props.url, props.directory, true).finally(() => setSettled(true))
   }
 
+  const removePr = () => {
+    void props.store.removeFromSession(props.sessionID, props.url, props.directory).then(() => {
+      toast.show({ message: `Removed ${props.label} from PR list`, variant: "info" })
+      dialog.clear()
+    })
+  }
+
   Keymap.createLayer(() => ({
     mode: "modal",
     commands: [
@@ -243,6 +252,7 @@ export function DialogPullRequest(props: {
       { bind: "return", title: "Open in browser", group: "Pull Request", run: openInBrowser },
       { bind: "y", title: "Copy URL", group: "Pull Request", run: copyUrl },
       { bind: "r", title: "Refresh", group: "Pull Request", run: refresh },
+      { bind: "x", title: "Remove from list", group: "Pull Request", run: removePr },
     ],
   }))
 
@@ -255,6 +265,7 @@ export function DialogPullRequest(props: {
       ...(hasThreads() ? [{ title: "threads", key: "e", onTrigger: toggleAllThreads }] : []),
       { title: copied() ? "copied ✓" : "copy url", key: "y", onTrigger: copyUrl },
       { title: refreshing() ? "refreshing…" : "refresh", key: "r", onTrigger: refresh },
+      { title: "remove", key: "x", onTrigger: removePr },
     ],
     primary: [{ title: "open in browser", key: "o", onTrigger: openInBrowser }],
   }))
@@ -301,6 +312,9 @@ export function DialogPullRequest(props: {
             </text>
             <text fg={theme.text.muted} onMouseUp={refresh}>
               <span style={{ fg: theme.text.base }}>r</span> {refreshing() ? "refreshing…" : "refresh"}
+            </text>
+            <text fg={theme.text.muted} onMouseUp={removePr}>
+              <span style={{ fg: theme.text.base }}>x</span> remove
             </text>
           </box>
           <text fg={theme.text.muted} onMouseUp={openInBrowser}>
