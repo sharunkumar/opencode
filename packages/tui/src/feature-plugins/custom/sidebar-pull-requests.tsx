@@ -19,6 +19,7 @@ interface PullRequestStore extends PullRequestDialogStore {
   readonly keyFor: (sessionID: string) => string
   readonly urlsFor: (sessionID: string) => readonly string[]
   readonly refreshSession: (sessionID: string, directory: string | undefined) => void
+  readonly prefetch: (url: string, directory: string | undefined) => void
   readonly dispose: () => void
 }
 
@@ -66,9 +67,25 @@ function createPullRequestStore(context: Plugin.Context): PullRequestStore {
       .list({ sessionID }, options)
       .then((res) => {
         applyList(sessionID, key, res.pullRequests)
-        if (!res.pending) return
+        if (!res.pending) {
+          prefetchMany(
+            res.pullRequests
+              .slice(-5)
+              .reverse()
+              .map((item) => item.url),
+            directory,
+          )
+          return
+        }
         return rpc.list({ sessionID, wait: true }, options).then((waited) => {
           applyList(sessionID, key, waited.pullRequests)
+          prefetchMany(
+            waited.pullRequests
+              .slice(-5)
+              .reverse()
+              .map((item) => item.url),
+            directory,
+          )
         })
       })
       .catch(() => undefined)
@@ -124,6 +141,20 @@ function createPullRequestStore(context: Plugin.Context): PullRequestStore {
     return run
   }
 
+  const prefetch = (url: string, directory: string | undefined) => {
+    if (state.details[url]) return
+    void loadDetail(url, directory, false)
+  }
+
+  const prefetchMany = (urls: readonly string[], directory: string | undefined) => {
+    void (async () => {
+      for (const url of urls) {
+        if (state.details[url]) continue
+        await loadDetail(url, directory, false)
+      }
+    })()
+  }
+
   return {
     keyFor,
     urlsFor: (sessionID) => state.sessions[sessionID]?.urls ?? [],
@@ -131,6 +162,7 @@ function createPullRequestStore(context: Plugin.Context): PullRequestStore {
     detail: (url) => state.details[url],
     refreshing: (url) => Boolean(state.refreshing[url]),
     refreshSession,
+    prefetch,
     loadDetail,
     dispose: () => disposers.reverse().forEach((cleanup) => cleanup()),
   }
@@ -189,6 +221,7 @@ export function SidebarPullRequests(props: { context: Plugin.Context; sessionID:
                   flexDirection="row"
                   gap={1}
                   minWidth={0}
+                  onMouseOver={() => props.store.prefetch(url, directory())}
                   onMouseUp={(event) => {
                     event.stopPropagation()
                     const label = item()?.label ?? url
