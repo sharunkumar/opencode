@@ -20,6 +20,7 @@ import {
   messageTexts,
   parseDetailMeta,
   parseDetailThreads,
+  parsePullRequestFiles,
   parsePullRequestUrl,
   parseSummaries,
   resolveStatus,
@@ -35,6 +36,7 @@ export {
   extractPullRequestsFromText,
   parseDetailMeta,
   parseDetailThreads,
+  parsePullRequestFiles,
   parseSummaries,
   summaryQuery,
   tailPatch,
@@ -68,6 +70,7 @@ const PRELOAD_COUNT = 5
 const SESSION_LRU = 200
 const SUMMARY_LRU = 1000
 const DETAIL_LRU = 100
+const FILES_LRU = 50
 const PAGE_SIZE = 200
 
 type Cached<A> = { readonly value?: A; readonly at: number; readonly failures: number }
@@ -81,6 +84,13 @@ export type GhRunner = (
   host: string,
   query: string,
   kind: "summaries" | "meta" | "threads",
+) => Effect.Effect<{ readonly exitCode: number; readonly stdout: string } | undefined>
+
+export type GhFilesRunner = (
+  host: string,
+  owner: string,
+  repo: string,
+  number: number,
 ) => Effect.Effect<{ readonly exitCode: number; readonly stdout: string } | undefined>
 
 export type SessionReader = Pick<Session.Interface, "messages">
@@ -149,10 +159,11 @@ function shouldSkipFailure(entry: Cached<unknown> | undefined, now: number): boo
   return Boolean(entry && !entry.value && now - entry.at < failureBackoff(entry.failures))
 }
 
-export function createPullRequestStore(runGh: GhRunner) {
+export function createPullRequestStore(runGh: GhRunner, runGhFiles?: GhFilesRunner) {
   const sessions = new Map<string, SessionIndex>()
   const summaries = new Map<string, Cached<CustomPullRequests.Summary>>()
   const details = new Map<string, Cached<CustomPullRequests.Detail>>()
+  const fileDiffs = new Map<string, Cached<CustomPullRequests.FileDiffs>>()
   const inflight = new Map<string, Deferred.Deferred<void>>()
   const overrideLocks = KeyedMutex.makeUnsafe<string>()
   const gh = Semaphore.makeUnsafe(2)
@@ -166,6 +177,11 @@ export function createPullRequestStore(runGh: GhRunner) {
   const recordDetailFailure = (url: string, now: number) => {
     const prev = details.get(url)
     touchLru(details, url, { value: prev?.value, at: now, failures: (prev?.failures ?? 0) + 1 }, DETAIL_LRU)
+  }
+
+  const recordFilesFailure = (url: string, now: number) => {
+    const prev = fileDiffs.get(url)
+    touchLru(fileDiffs, url, { value: prev?.value, at: now, failures: (prev?.failures ?? 0) + 1 }, FILES_LRU)
   }
 
   const scanSession = Effect.fn("CustomPullRequests.scanSession")(function* (
@@ -362,6 +378,8 @@ export function createPullRequestStore(runGh: GhRunner) {
         author: meta.author,
         headRef: meta.headRef,
         baseRef: meta.baseRef,
+        ...(meta.headSha ? { headSha: meta.headSha } : {}),
+        ...(meta.baseSha ? { baseSha: meta.baseSha } : {}),
         body: meta.body,
         additions: meta.additions,
         deletions: meta.deletions,
@@ -529,6 +547,84 @@ export function createPullRequestStore(runGh: GhRunner) {
     return { stale: true }
   })
 
+  const startFilesFetch = Effect.fn("CustomPullRequests.startFilesFetch")(function* (url: string) {
+    const key = `f:${url}`
+    const existing = inflight.get(key)
+    if (existing) return existing
+
+    const parsed = parsePullRequestUrl(url)
+    if (!parsed || !runGhFiles) return undefined
+
+    const deferred = Deferred.makeUnsafe<void>()
+    inflight.set(key, deferred)
+
+    const work = gh
+      .withPermits(1)(
+        Effect.gen(function* () {
+          yield* Effect.logDebug("custom.pull-requests.gh", { kind: "files", host: parsed.host, url })
+          const ran = yield* runGhFiles(parsed.host, parsed.owner, parsed.repo, parsed.number)
+          const now = yield* Clock.currentTimeMillis
+          const detail = details.get(url)?.value
+          const parsedFiles =
+            ran && ran.exitCode === 0
+              ? parsePullRequestFiles(url, ran.stdout, { baseSha: detail?.baseSha, headSha: detail?.headSha })
+              : undefined
+          if (!parsedFiles) {
+            recordFilesFailure(url, now)
+            return
+          }
+          touchLru(fileDiffs, url, { value: parsedFiles, at: now, failures: 0 }, FILES_LRU)
+        }),
+      )
+      .pipe(
+        Effect.catch(() => Effect.void),
+        Effect.ensuring(
+          Effect.suspend(() => {
+            inflight.delete(key)
+            return Deferred.succeed(deferred, undefined)
+          }),
+        ),
+      )
+
+    yield* Effect.forkDetach(work, { startImmediately: true })
+    return deferred
+  })
+
+  const files = Effect.fn("CustomPullRequests.files")(function* (url: string, fresh?: boolean) {
+    const normalized = normalizePullRequestUrl(url)?.url ?? url
+    const now = yield* Clock.currentTimeMillis
+    const cached = getLru(fileDiffs, normalized)
+    const detail = getLru(details, normalized)?.value
+    const summary = getLru(summaries, normalized)?.value
+    const stale =
+      !cached?.value ||
+      (detail?.status !== "merged" &&
+        summary?.status !== "merged" &&
+        (now - cached.at >= OPEN_TTL_MS ||
+          Boolean(detail?.headSha && cached.value.headSha && detail.headSha !== cached.value.headSha)))
+
+    if (!fresh && cached?.value) {
+      const enriched =
+        detail && (!cached.value.headSha || !cached.value.baseSha)
+          ? {
+              ...cached.value,
+              ...(detail.baseSha ? { baseSha: detail.baseSha } : {}),
+              ...(detail.headSha ? { headSha: detail.headSha } : {}),
+            }
+          : cached.value
+      return { diff: enriched, stale }
+    }
+
+    if (!fresh && shouldSkipFailure(cached, now)) {
+      return { stale: false }
+    }
+
+    const deferred = yield* startFilesFetch(normalized)
+    if (deferred) yield* Deferred.await(deferred).pipe(Effect.timeoutOption("15 seconds"))
+    const next = getLru(fileDiffs, normalized)?.value
+    return { ...(next ? { diff: next } : {}), stale: false }
+  })
+
   const add = Effect.fn("CustomPullRequests.add")(function* (
     reader: SessionReader,
     hosts: ReadonlyArray<string>,
@@ -576,7 +672,7 @@ export function createPullRequestStore(runGh: GhRunner) {
     return { pullRequests: listed.pullRequests, removed }
   })
 
-  return { list, get, add, remove }
+  return { list, get, files, add, remove }
 }
 
 // Process-wide store so caches and singleflight state are shared across every Location, worktree, and thread.
@@ -584,30 +680,47 @@ let sharedStore: ReturnType<typeof createPullRequestStore> | undefined
 
 function getSharedStore(processes: AppProcess.Interface) {
   if (sharedStore) return sharedStore
-  sharedStore = createPullRequestStore((host, query) =>
-    processes
-      .run(
-        ChildProcess.make("gh", ["api", "graphql", "-f", `query=${query}`], {
-          env: { GH_HOST: host },
-          extendEnv: true,
-          stdin: "ignore",
-          stdout: "pipe",
-          stderr: "ignore",
-        }),
-        { timeout: "10 seconds" },
-      )
-      .pipe(
-        Effect.map((ran) => ({ exitCode: ran.exitCode, stdout: ran.stdout.toString() })),
-        Effect.catch(() => Effect.undefined),
-      ),
+  sharedStore = createPullRequestStore(
+    (host, query) =>
+      processes
+        .run(
+          ChildProcess.make("gh", ["api", "graphql", "-f", `query=${query}`], {
+            env: { GH_HOST: host },
+            extendEnv: true,
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "ignore",
+          }),
+          { timeout: "10 seconds" },
+        )
+        .pipe(
+          Effect.map((ran) => ({ exitCode: ran.exitCode, stdout: ran.stdout.toString() })),
+          Effect.catch(() => Effect.undefined),
+        ),
+    (host, owner, repo, number) =>
+      processes
+        .run(
+          ChildProcess.make("gh", ["api", "--paginate", "--slurp", `repos/${owner}/${repo}/pulls/${number}/files`], {
+            env: { GH_HOST: host },
+            extendEnv: true,
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "ignore",
+          }),
+          { timeout: "15 seconds" },
+        )
+        .pipe(
+          Effect.map((ran) => ({ exitCode: ran.exitCode, stdout: ran.stdout.toString() })),
+          Effect.catch(() => Effect.undefined),
+        ),
   )
   return sharedStore
 }
 
 const ToolInput = Schema.Struct({
-  action: Schema.Literals(["list", "get", "add", "remove"]).annotate({
+  action: Schema.Literals(["list", "get", "files", "add", "remove"]).annotate({
     description:
-      "list: list PRs tracked for the session. get: read full PR details and unresolved review threads for a URL. add: add a PR URL to the session's sidebar list. remove: hide/remove a PR URL from the session's sidebar list.",
+      "list: list PRs tracked for the session. get: read full PR details and unresolved review threads (including line ranges, diff side, and diff hunks) for a URL. files: read changed files and unified diff patches for a PR URL. add: add a PR URL to the session's sidebar list. remove: hide/remove a PR URL from the session's sidebar list.",
   }),
   sessionID: Schema.optionalKey(SessionSchema.ID).annotate({
     description: "Target session ID. Defaults to the current session.",
@@ -623,6 +736,7 @@ const ToolInput = Schema.Struct({
 const ToolOutput = Schema.Struct({
   pullRequests: Schema.optionalKey(Schema.Array(CustomPullRequests.Summary)),
   pullRequest: Schema.optionalKey(CustomPullRequests.Detail),
+  diff: Schema.optionalKey(CustomPullRequests.FileDiffs),
   added: Schema.optionalKey(CustomPullRequests.Summary),
   removed: Schema.optionalKey(Schema.Boolean),
 })
@@ -656,6 +770,7 @@ export const Plugin = define({
       .register(CustomPullRequests.Contract, {
         list: (input) => store.list(sessions, hosts, input.sessionID, input.wait, overrides).pipe(Effect.orDie),
         get: (input) => store.get(input.url, input.fresh).pipe(Effect.orDie),
+        files: (input) => store.files(input.url, input.fresh).pipe(Effect.orDie),
         add: (input) =>
           Effect.gen(function* () {
             const res = yield* store.add(sessions, hosts, overrides, input.sessionID, input.url)
@@ -712,6 +827,15 @@ export const Plugin = define({
                   return yield* Effect.fail(new Error(`Unable to fetch pull request details for ${input.url}`))
                 const header = `${detail.title} (#${detail.number}, ${detail.status}) by @${detail.author} (${detail.headRef} -> ${detail.baseRef}, +${detail.additions} -${detail.deletions}, ${detail.changedFiles} files, ${detail.unresolved} unresolved review threads)`
                 return { output: { pullRequest: detail }, content: `${header}\n${detail.url}` }
+              }
+
+              if (input.action === "files") {
+                const res = yield* store.files(input.url, input.fresh)
+                if (!res.diff) return yield* Effect.fail(new Error(`Unable to fetch file diffs for ${input.url}`))
+                const lines = res.diff.files.map(
+                  (file) => `- ${file.path} (${file.status}, +${file.additions} -${file.deletions})`,
+                )
+                return { output: { diff: res.diff }, content: lines.join("\n") || "No changed files." }
               }
 
               if (input.action === "add") {

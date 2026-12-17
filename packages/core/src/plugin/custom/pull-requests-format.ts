@@ -45,6 +45,8 @@ const GhMetaResponse = Schema.fromJsonString(
               author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
               headRefName: Schema.String,
               baseRefName: Schema.String,
+              headRefOid: Schema.optional(Schema.NullOr(Schema.String)),
+              baseRefOid: Schema.optional(Schema.NullOr(Schema.String)),
               additions: Schema.Number,
               deletions: Schema.Number,
               changedFiles: Schema.Number,
@@ -70,6 +72,8 @@ const GhMetaResponse = Schema.fromJsonString(
 )
 
 const GhThreadComment = Schema.Struct({
+  id: Schema.optional(Schema.String),
+  databaseId: Schema.optional(Schema.NullOr(Schema.Number)),
   author: Schema.NullOr(
     Schema.Struct({
       login: Schema.String,
@@ -86,7 +90,12 @@ const GhThreadNode = Schema.Struct({
   id: Schema.String,
   path: Schema.String,
   line: Schema.NullOr(Schema.Number),
+  startLine: Schema.optional(Schema.NullOr(Schema.Number)),
   originalLine: Schema.NullOr(Schema.Number),
+  originalStartLine: Schema.optional(Schema.NullOr(Schema.Number)),
+  diffSide: Schema.optional(Schema.NullOr(CustomPullRequests.DiffSide)),
+  startDiffSide: Schema.optional(Schema.NullOr(CustomPullRequests.DiffSide)),
+  subjectType: Schema.optional(Schema.NullOr(CustomPullRequests.SubjectType)),
   isOutdated: Schema.Boolean,
   first: Schema.Struct({
     nodes: Schema.Array(Schema.NullOr(Schema.Struct({ diffHunk: Schema.NullOr(Schema.String) }))),
@@ -105,6 +114,22 @@ const GhThreadsResponse = Schema.fromJsonString(
   }),
 )
 
+const GhRestFile = Schema.Struct({
+  filename: Schema.String,
+  previous_filename: Schema.optional(Schema.String),
+  status: Schema.String,
+  additions: Schema.Number,
+  deletions: Schema.Number,
+  changes: Schema.Number,
+  patch: Schema.optional(Schema.String),
+  sha: Schema.optional(Schema.String),
+  blob_url: Schema.optional(Schema.String),
+})
+
+const GhRestFiles = Schema.fromJsonString(
+  Schema.Union([Schema.Array(GhRestFile), Schema.Array(Schema.Array(GhRestFile))]),
+)
+
 export interface ParsedMeta {
   readonly number: number
   readonly title: string
@@ -112,6 +137,8 @@ export interface ParsedMeta {
   readonly author: string
   readonly headRef: string
   readonly baseRef: string
+  readonly headSha?: string
+  readonly baseSha?: string
   readonly body: string
   readonly additions: number
   readonly deletions: number
@@ -222,6 +249,8 @@ export function detailMetaQuery(owner: string, repo: string, number: number): st
       author { login }
       headRefName
       baseRefName
+      headRefOid
+      baseRefOid
       additions
       deletions
       changedFiles
@@ -246,7 +275,12 @@ export function detailThreadsQuery(ids: readonly string[]): string {
       id
       path
       line
+      startLine
       originalLine
+      originalStartLine
+      diffSide
+      startDiffSide
+      subjectType
       isOutdated
       first: comments(first: 1) {
         nodes { diffHunk }
@@ -254,6 +288,8 @@ export function detailThreadsQuery(ids: readonly string[]): string {
       comments(first: ${MAX_COMMENTS}) {
         totalCount
         nodes {
+          id
+          databaseId
           author { login __typename avatarUrl(size: 48) }
           body
           url
@@ -281,6 +317,8 @@ export function parseDetailMeta(stdout: string): ParsedMeta | undefined {
     author: pr.author?.login ?? "",
     headRef: pr.headRefName,
     baseRef: pr.baseRefName,
+    ...(pr.headRefOid ? { headSha: pr.headRefOid } : {}),
+    ...(pr.baseRefOid ? { baseSha: pr.baseRefOid } : {}),
     body: cleanMarkdown(pr.body ?? "", BODY_CAP),
     additions: pr.additions,
     deletions: pr.deletions,
@@ -299,11 +337,25 @@ export function parseDetailThreads(stdout: string): CustomPullRequests.ReviewThr
     .filter((node): node is NonNullable<typeof node> => node !== null)
     .map((node) => {
       const line = node.line ?? node.originalLine ?? undefined
+      const startLine = node.startLine ?? node.originalStartLine ?? undefined
+      const originalLine = node.originalLine ?? undefined
+      const originalStartLine = node.originalStartLine ?? undefined
+      const side = node.diffSide ?? undefined
+      const startSide = node.startDiffSide ?? undefined
+      const subjectType = node.subjectType ?? undefined
       const diffHunk = node.first.nodes[0]?.diffHunk ?? undefined
-      const patch = diffHunk ? tailPatch(node.path, diffHunk, DIFF_HUNK_LINES) : undefined
+      const hunkLines =
+        startLine !== undefined && line !== undefined && line > startLine
+          ? Math.min(16, Math.max(DIFF_HUNK_LINES, line - startLine + 2))
+          : DIFF_HUNK_LINES
+      const patch = diffHunk ? tailPatch(node.path, diffHunk, hunkLines) : undefined
       const comments = node.comments.nodes
         .filter((comment): comment is NonNullable<typeof comment> => comment !== null)
         .map((comment) => ({
+          ...(comment.id ? { id: comment.id } : {}),
+          ...(comment.databaseId !== null && comment.databaseId !== undefined
+            ? { databaseId: comment.databaseId }
+            : {}),
           author: comment.author?.login ?? "ghost",
           ...(comment.author?.__typename === "Bot" ? { bot: true } : {}),
           ...(comment.author?.avatarUrl ? { avatarUrl: comment.author.avatarUrl } : {}),
@@ -316,8 +368,15 @@ export function parseDetailThreads(stdout: string): CustomPullRequests.ReviewThr
         id: node.id,
         path: node.path,
         ...(line !== undefined ? { line } : {}),
+        ...(startLine !== undefined ? { startLine } : {}),
+        ...(originalLine !== undefined ? { originalLine } : {}),
+        ...(originalStartLine !== undefined ? { originalStartLine } : {}),
+        ...(side ? { side } : {}),
+        ...(startSide ? { startSide } : {}),
+        ...(subjectType ? { subjectType } : {}),
         outdated: node.isOutdated,
         ...(patch ? { patch } : {}),
+        ...(diffHunk ? { diffHunk } : {}),
         excerpt: excerptOf(comments[0]?.body ?? ""),
         comments,
         ...(more !== undefined ? { more } : {}),
@@ -647,4 +706,33 @@ export function cleanMarkdown(input: string, maxLength = BODY_CAP): string {
     .trim()
   if (normalized.length <= maxLength) return normalized
   return normalized.slice(0, maxLength - 1).trimEnd() + "…"
+}
+
+export function parsePullRequestFiles(
+  url: string,
+  stdout: string,
+  shas?: { readonly baseSha?: string; readonly headSha?: string },
+): CustomPullRequests.FileDiffs | undefined {
+  const parsed = Option.getOrUndefined(Schema.decodeUnknownOption(GhRestFiles)(stdout))
+  if (!parsed) return undefined
+  const raw = Array.isArray(parsed[0])
+    ? (parsed as ReadonlyArray<ReadonlyArray<typeof GhRestFile.Type>>).flat()
+    : (parsed as ReadonlyArray<typeof GhRestFile.Type>)
+  const files: CustomPullRequests.DiffFile[] = raw.map((file) => ({
+    path: file.filename,
+    ...(file.previous_filename ? { previousPath: file.previous_filename } : {}),
+    status: file.status,
+    additions: file.additions,
+    deletions: file.deletions,
+    changes: file.changes,
+    ...(file.patch !== undefined ? { patch: file.patch } : {}),
+    ...(file.sha ? { sha: file.sha } : {}),
+    ...(file.blob_url ? { blobUrl: file.blob_url } : {}),
+  }))
+  return {
+    url,
+    ...(shas?.baseSha ? { baseSha: shas.baseSha } : {}),
+    ...(shas?.headSha ? { headSha: shas.headSha } : {}),
+    files,
+  }
 }

@@ -12,6 +12,7 @@ type StoreState = {
   sessions: Record<string, { key: string; urls: string[] }>
   summaries: Record<string, CustomPullRequests.Summary>
   details: Record<string, CustomPullRequests.Detail>
+  fileDiffs: Record<string, CustomPullRequests.FileDiffs>
   refreshing: Record<string, boolean>
 }
 
@@ -30,11 +31,13 @@ function createPullRequestStore(context: Plugin.Context): PullRequestStore {
     sessions: {},
     summaries: {},
     details: {},
+    fileDiffs: {},
     refreshing: {},
   })
   const rpc = context.client.rpc(CustomPullRequests.Contract)
   const sessionInflight = new Map<string, string>()
   const detailInflight = new Map<string, Promise<void>>()
+  const filesInflight = new Map<string, Promise<void>>()
 
   const bump = (event: { readonly data: { readonly sessionID: string } }) => {
     setState("turn", event.data.sessionID, (n = 0) => n + 1)
@@ -156,6 +159,25 @@ function createPullRequestStore(context: Plugin.Context): PullRequestStore {
     })()
   }
 
+  const loadFiles = (url: string, directory: string | undefined, fresh: boolean): Promise<void> => {
+    if (!fresh && state.fileDiffs[url]) return Promise.resolve()
+    const key = `${url}:${fresh ? "1" : "0"}`
+    const existing = filesInflight.get(key)
+    if (existing) return existing
+    const options = directory ? { location: { directory } } : undefined
+    const run = rpc
+      .files({ url, fresh: fresh || undefined }, options)
+      .then((res) => {
+        if (res.diff) setState("fileDiffs", url, reconcile(res.diff, { key: "path" }))
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        filesInflight.delete(key)
+      })
+    filesInflight.set(key, run)
+    return run
+  }
+
   const removeFromSession = (sessionID: string, url: string, directory: string | undefined): Promise<void> => {
     const options = directory ? { location: { directory } } : undefined
     return rpc
@@ -171,10 +193,12 @@ function createPullRequestStore(context: Plugin.Context): PullRequestStore {
     urlsFor: (sessionID) => state.sessions[sessionID]?.urls ?? [],
     summary: (url) => state.summaries[url],
     detail: (url) => state.details[url],
+    fileDiffs: (url) => state.fileDiffs[url],
     refreshing: (url) => Boolean(state.refreshing[url]),
     refreshSession,
     prefetch,
     loadDetail,
+    loadFiles,
     removeFromSession,
     dispose: () => disposers.reverse().forEach((cleanup) => cleanup()),
   }

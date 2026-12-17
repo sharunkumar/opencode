@@ -425,8 +425,10 @@ it.effect("collects pull request links from the transcript without duplicates", 
         id: "thread_open",
         path: "src/app.tsx",
         line: 42,
+        originalLine: 40,
         outdated: false,
         patch: "--- a/src/app.tsx\n+++ b/src/app.tsx\n@@ -39,3 +39,3 @@\n line39\n-old40\n+new40\n line41\n",
+        diffHunk: "@@ -37,6 +37,6 @@\n line37\n line38\n line39\n-old40\n+new40\n line41",
         excerpt: "[`Design System SUGGESTION`]",
         comments: [
           {
@@ -440,6 +442,38 @@ it.effect("collects pull request links from the transcript without duplicates", 
         more: 11,
       },
     ])
+
+    const parsedFiles = CustomPullRequestsPlugin.parsePullRequestFiles(
+      "https://github.com/acme/app/pull/12",
+      JSON.stringify([
+        [
+          {
+            filename: "src/app.tsx",
+            status: "modified",
+            additions: 3,
+            deletions: 1,
+            changes: 4,
+            patch: "@@ -1,2 +1,4 @@\n-old\n+new",
+          },
+        ],
+      ]),
+      { baseSha: "aaa", headSha: "bbb" },
+    )
+    expect(parsedFiles).toEqual({
+      url: "https://github.com/acme/app/pull/12",
+      baseSha: "aaa",
+      headSha: "bbb",
+      files: [
+        {
+          path: "src/app.tsx",
+          status: "modified",
+          additions: 3,
+          deletions: 1,
+          changes: 4,
+          patch: "@@ -1,2 +1,4 @@\n-old\n+new",
+        },
+      ],
+    })
   }),
 )
 

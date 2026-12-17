@@ -8,6 +8,12 @@ import { Session } from "./session.js"
 export const Status = Schema.Literals(["open", "draft", "merged", "closed"])
 export type Status = typeof Status.Type
 
+export const DiffSide = Schema.Literals(["LEFT", "RIGHT"])
+export type DiffSide = typeof DiffSide.Type
+
+export const SubjectType = Schema.Literals(["LINE", "FILE"])
+export type SubjectType = typeof SubjectType.Type
+
 export interface Summary extends Schema.Schema.Type<typeof Summary> {}
 export const Summary = Schema.Struct({
   url: Schema.String,
@@ -19,6 +25,8 @@ export const Summary = Schema.Struct({
 
 export interface ReviewComment extends Schema.Schema.Type<typeof ReviewComment> {}
 export const ReviewComment = Schema.Struct({
+  id: Schema.String.pipe(optional),
+  databaseId: Schema.Number.pipe(optional),
   author: Schema.String,
   bot: Schema.Boolean.pipe(optional),
   avatarUrl: Schema.String.pipe(optional),
@@ -32,8 +40,15 @@ export const ReviewThread = Schema.Struct({
   id: Schema.String,
   path: Schema.String,
   line: Schema.Number.pipe(optional),
+  startLine: Schema.Number.pipe(optional),
+  originalLine: Schema.Number.pipe(optional),
+  originalStartLine: Schema.Number.pipe(optional),
+  side: DiffSide.pipe(optional),
+  startSide: DiffSide.pipe(optional),
+  subjectType: SubjectType.pipe(optional),
   outdated: Schema.Boolean,
   patch: Schema.String.pipe(optional),
+  diffHunk: Schema.String.pipe(optional),
   excerpt: Schema.String,
   comments: Schema.Array(ReviewComment),
   more: Schema.Number.pipe(optional),
@@ -48,6 +63,8 @@ export const Detail = Schema.Struct({
   author: Schema.String,
   headRef: Schema.String,
   baseRef: Schema.String,
+  headSha: Schema.String.pipe(optional),
+  baseSha: Schema.String.pipe(optional),
   body: Schema.String,
   additions: Schema.Number,
   deletions: Schema.Number,
@@ -56,6 +73,27 @@ export const Detail = Schema.Struct({
   updatedAt: Schema.String,
   unresolved: Schema.Number,
   threads: Schema.Array(ReviewThread),
+})
+
+export interface DiffFile extends Schema.Schema.Type<typeof DiffFile> {}
+export const DiffFile = Schema.Struct({
+  path: Schema.String,
+  previousPath: Schema.String.pipe(optional),
+  status: Schema.String,
+  additions: Schema.Number,
+  deletions: Schema.Number,
+  changes: Schema.Number,
+  patch: Schema.String.pipe(optional),
+  sha: Schema.String.pipe(optional),
+  blobUrl: Schema.String.pipe(optional),
+})
+
+export interface FileDiffs extends Schema.Schema.Type<typeof FileDiffs> {}
+export const FileDiffs = Schema.Struct({
+  url: Schema.String,
+  baseSha: Schema.String.pipe(optional),
+  headSha: Schema.String.pipe(optional),
+  files: Schema.Array(DiffFile),
 })
 
 const ListInput = Schema.toStandardSchemaV1(
@@ -72,6 +110,13 @@ const GetInput = Schema.toStandardSchemaV1(Schema.Struct({ url: Schema.String, f
 const GetOutput = Schema.toStandardSchemaV1(
   Schema.Struct({
     pullRequest: Detail.pipe(optional),
+    stale: Schema.Boolean,
+  }),
+)
+
+const FilesOutput = Schema.toStandardSchemaV1(
+  Schema.Struct({
+    diff: FileDiffs.pipe(optional),
     stale: Schema.Boolean,
   }),
 )
@@ -97,6 +142,7 @@ export const Contract = Rpc.define({
   methods: {
     list: { input: ListInput, output: ListOutput },
     get: { input: GetInput, output: GetOutput },
+    files: { input: GetInput, output: FilesOutput },
     add: { input: MutateInput, output: AddOutput },
     remove: { input: MutateInput, output: RemoveOutput },
   },

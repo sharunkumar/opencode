@@ -108,8 +108,10 @@ function CommentAvatar(props: { author: string; bot?: boolean; url?: string }) {
 export interface PullRequestDialogStore {
   readonly summary: (url: string) => CustomPullRequests.Summary | undefined
   readonly detail: (url: string) => CustomPullRequests.Detail | undefined
+  readonly fileDiffs: (url: string) => CustomPullRequests.FileDiffs | undefined
   readonly refreshing: (url: string) => boolean
   readonly loadDetail: (url: string, directory: string | undefined, fresh: boolean) => Promise<void>
+  readonly loadFiles: (url: string, directory: string | undefined, fresh: boolean) => Promise<void>
   readonly removeFromSession: (sessionID: string, url: string, directory: string | undefined) => Promise<void>
 }
 
@@ -148,6 +150,7 @@ export function DialogPullRequest(props: {
   const [descExpanded, setDescExpanded] = createSignal(false)
   const [allExpanded, setAllExpanded] = createSignal<boolean | undefined>(undefined)
   const [overrides, setOverrides] = createStore<Record<string, boolean>>({})
+  const [fullFileDiff, setFullFileDiff] = createStore<Record<string, boolean>>({})
   let scroll: ScrollBoxRenderable | undefined
 
   dialog.setSize("xlarge")
@@ -156,6 +159,7 @@ export function DialogPullRequest(props: {
   const maxHeight = createMemo(() => Math.max(10, Math.floor(dimensions().height * 0.8) - 8))
   const summary = createMemo(() => props.store.summary(props.url))
   const detail = createMemo(() => props.store.detail(props.url))
+  const fileDiffMap = createMemo(() => new Map((props.store.fileDiffs(props.url)?.files ?? []).map((f) => [f.path, f])))
   const refreshing = createMemo(() => props.store.refreshing(props.url))
 
   onMount(() => {
@@ -228,6 +232,13 @@ export function DialogPullRequest(props: {
 
   const refresh = () => {
     void props.store.loadDetail(props.url, props.directory, true).finally(() => setSettled(true))
+    if (props.store.fileDiffs(props.url)) void props.store.loadFiles(props.url, props.directory, true)
+  }
+
+  const toggleFileDiff = (id: string) => {
+    const next = !fullFileDiff[id]
+    setFullFileDiff(id, next)
+    if (next) void props.store.loadFiles(props.url, props.directory, false)
   }
 
   const removePr = () => {
@@ -423,8 +434,19 @@ export function DialogPullRequest(props: {
                         {(thread) => {
                           const expanded = () => isThreadExpanded(thread.id)
                           const first = () => thread.comments[0]
-                          const location = () =>
-                            thread.line !== undefined ? `${thread.path}:${thread.line}` : thread.path
+                          const location = () => {
+                            if (thread.line === undefined) return thread.path
+                            if (thread.startLine !== undefined && thread.startLine !== thread.line)
+                              return `${thread.path}:${thread.startLine}-${thread.line}`
+                            return `${thread.path}:${thread.line}`
+                          }
+                          const showFullDiff = () => Boolean(fullFileDiff[thread.id])
+                          const threadPatch = createMemo(() => {
+                            if (!showFullDiff()) return thread.patch
+                            const filePatch = fileDiffMap().get(thread.path)?.patch
+                            if (!filePatch) return thread.patch
+                            return `--- a/${thread.path}\n+++ b/${thread.path}\n${filePatch}\n`
+                          })
                           return (
                             <box border={true} borderStyle="rounded" borderColor={theme.border.base}>
                               <box
@@ -446,20 +468,32 @@ export function DialogPullRequest(props: {
                                     <span style={{ fg: theme.text.muted }}> [outdated]</span>
                                   </Show>
                                 </text>
-                                <Show when={first()?.url}>
-                                  {(url) => (
+                                <box flexDirection="row" gap={1} flexShrink={0}>
+                                  <Show when={expanded()}>
                                     <text
-                                      flexShrink={0}
                                       fg={theme.text.muted}
                                       onMouseUp={(event) => {
                                         event.stopPropagation()
-                                        void openUrl(url()).catch(toast.error)
+                                        toggleFileDiff(thread.id)
                                       }}
                                     >
-                                      ↗
+                                      {showFullDiff() ? "hunk" : "file diff"}
                                     </text>
-                                  )}
-                                </Show>
+                                  </Show>
+                                  <Show when={first()?.url}>
+                                    {(url) => (
+                                      <text
+                                        fg={theme.text.muted}
+                                        onMouseUp={(event) => {
+                                          event.stopPropagation()
+                                          void openUrl(url()).catch(toast.error)
+                                        }}
+                                      >
+                                        ↗
+                                      </text>
+                                    )}
+                                  </Show>
+                                </box>
                               </box>
                               <Show
                                 when={expanded()}
@@ -479,7 +513,7 @@ export function DialogPullRequest(props: {
                                   </Show>
                                 }
                               >
-                                <Show when={thread.patch}>
+                                <Show when={threadPatch()}>
                                   {(diff) => (
                                     <box border={["top"]} borderColor={theme.border.base}>
                                       <PatchDiff
