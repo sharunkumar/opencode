@@ -8,11 +8,13 @@ import type {
 } from "@opencode/client"
 import { viewerMedia, type MediaItem } from "../../component/media/model"
 import { MediaStrip } from "../../component/media/strip"
+import { useConfig } from "../../config"
 import { useTranscriptMedia } from "../../config/flag"
 import { Spinner } from "../../component/spinner"
+import "../../component/title-shimmer"
 import { useMedia } from "../../context/media"
 import { createSyntaxStyleMemo, useTheme, useThemes } from "../../context/theme"
-import { reasoningSummary } from "../../context/thinking"
+import { latestReasoningTitle } from "../../context/thinking"
 import { usePlugin } from "../../plugin/context"
 import { SplitBorder } from "../../ui/border"
 import { Locale } from "../../util/locale"
@@ -73,7 +75,7 @@ export function ReasoningPart(props: {
     const start = props.part.time?.created ?? props.message.time.created
     return end === undefined ? 0 : Math.max(0, end - start)
   })
-  const summary = createMemo(() => reasoningSummary(content()))
+  const title = createMemo(() => latestReasoningTitle(content()))
   const toggle = () => {
     if (!inMinimal()) return
     setExpanded((prev) => !prev)
@@ -93,7 +95,7 @@ export function ReasoningPart(props: {
               toggleable={inMinimal()}
               open={!inMinimal() || expanded()}
               done={isDone()}
-              title={inMinimal() && !expanded() ? summary().title : null}
+              title={inMinimal() && !expanded() ? title() : null}
               duration={isDone() ? Locale.duration(duration()) : undefined}
             />
           </box>
@@ -159,6 +161,31 @@ export function reasoningContent(part: SessionMessageAssistantReasoning) {
   return part.text.replace("[REDACTED]", "").trim()
 }
 
+export function ThinkingHeaderLive(props: { color: RGBA; title: string | null }) {
+  const theme = useTheme()
+  const config = useConfig().data
+  const label = () => (props.title ? "Thinking: " + props.title : "Thinking")
+  const animations = () => config.animations ?? true
+
+  return (
+    <box flexDirection="row" gap={1} width="100%">
+      <Spinner color={props.color} />
+      <title_shimmer
+        flexGrow={1}
+        height={1}
+        fg={props.color}
+        rename={{ pending: true, title: label() }}
+        enabled={animations()}
+        backdrop={theme.background.base}
+        wrapMode="none"
+        truncate
+      >
+        {label()}
+      </title_shimmer>
+    </box>
+  )
+}
+
 function ReasoningHeader(props: {
   toggleable: boolean
   open: boolean
@@ -180,9 +207,7 @@ function ReasoningHeader(props: {
   return (
     <Switch>
       <Match when={!props.done}>
-        <box flexDirection="row">
-          <Spinner color={fg()}>{props.title ? "Thinking: " + props.title : "Thinking"}</Spinner>
-        </box>
+        <ThinkingHeaderLive color={fg()} title={props.title} />
       </Match>
       <Match when={true}>
         <text fg={fg()} wrapMode="none">

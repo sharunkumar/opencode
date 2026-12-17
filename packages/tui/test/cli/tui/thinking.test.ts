@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { reasoningSummary } from "../../../src/context/thinking"
+import { latestReasoningTitle, reasoningSummary } from "../../../src/context/thinking"
 
 describe("reasoningSummary", () => {
   test("extracts a leading summary title and leaves markdown body", () => {
@@ -32,5 +32,27 @@ describe("reasoningSummary", () => {
 
   test("leaves content without a leading title in its body", () => {
     expect(reasoningSummary("Details only.")).toEqual({ title: null, body: "Details only." })
+  })
+})
+
+describe("latestReasoningTitle", () => {
+  test("returns the last standalone bold section header across multi-section thoughts", () => {
+    expect(
+      latestReasoningTitle(
+        "**Discovering GitHub Enterprise**\n\nFirst details.\n\n**Refining Schema**\n\nMore.\n\n**Returning Fresh Diff Data**\n\nFinal.",
+      ),
+    ).toBe("Returning Fresh Diff Data")
+  })
+
+  test("holds the previous header while the next header is mid-stream", () => {
+    expect(latestReasoningTitle("**Discovering GitHub Enterprise**\n\nBody.\n\n**Refining")).toBe(
+      "Discovering GitHub Enterprise",
+    )
+  })
+
+  test("ignores bold lines inside fenced code blocks and inline bold", () => {
+    expect(
+      latestReasoningTitle("**Real Header**\n\n```md\n**Fake Code Header**\n```\n\n**Important:** keep inline."),
+    ).toBe("Real Header")
   })
 })

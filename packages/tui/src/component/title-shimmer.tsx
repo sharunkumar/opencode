@@ -68,6 +68,12 @@ export class TitleShimmerRenderable extends TextRenderable {
     }
     // Only an automatic rename replaces the last painted title with a wipe.
     if (value?.title !== this._rename?.title) {
+      if (this.arrival !== undefined && this.scratch && this.previous) {
+        if (this.previous.width !== this.scratch.width || this.previous.height !== this.scratch.height)
+          this.previous.resize(Math.max(1, this.scratch.width), Math.max(1, this.scratch.height))
+        this.previous.clear(TRANSPARENT)
+        this.previous.drawFrameBuffer(0, 0, this.scratch)
+      }
       this.arrival = value && this._rename?.pending && this._enabled && this.previous ? 0 : undefined
       if (this.arrival === undefined) this.blend = 0
     }
@@ -115,7 +121,13 @@ export class TitleShimmerRenderable extends TextRenderable {
       this.arrival += delta
       if (this.arrival >= ARRIVAL_DURATION) {
         this.arrival = undefined
-        this.blend = 0
+        if (this._rename?.pending) {
+          this.pendingTitle = this._rename.title
+          this.previous?.destroy()
+          this.previous = undefined
+        } else {
+          this.blend = 0
+        }
       }
     }
     this.blend = Math.max(

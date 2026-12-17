@@ -71,6 +71,10 @@ The model picker shows a `Free` footer for any model with `cost.input === 0`, ac
 
 `Tab` selects the next agent and `Shift+Tab` selects the previous agent. A colored list of agents appears briefly; click an agent to select it.
 
+## Dynamic Latest Thinking Header (TUI)
+
+Collapsed reasoning summaries display the latest standalone bolded section header as multi-section thoughts stream (such as Gemini thinking blocks) with a smooth shimmer and feathered wipe transition on each header switch, rather than staying pinned to the first header.
+
 ## Per-Agent Thinking Visibility (TUI)
 
 An agent can set `thinking: "show" | "hide"` in `opencode.json` (`agents.<id>.thinking`) or agent markdown frontmatter. It overrides `session.thinking` in the TUI for that agent's sessions and messages.
