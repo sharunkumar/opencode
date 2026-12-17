@@ -91,7 +91,7 @@ type ContextController = ReturnType<typeof useSessionTabs>
 export type BackgroundJobKind = "shell" | "codemode"
 
 const BG_JOB_ICONS: Record<BackgroundJobKind, string> = {
-  shell: "\uf489",
+  shell: "\uf120",
   codemode: "\uf44f",
 }
 
