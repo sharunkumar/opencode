@@ -17,8 +17,13 @@ test("shows the show_group breadcrumb in the viewer and updates it while navigat
 
   await viewer.until(() => texts(viewer.find("media-viewer-breadcrumb")).join(" ").includes("Comment 1"))
   expect(texts(viewer.find("media-viewer-breadcrumb")).join("\n")).toBe(`${root} › Comment 1 — ASRS Summary card`)
-  expect(viewer.frame()).toContain("baseline")
-  expect(viewer.frame()).toContain("1 of 2")
+  const frame = viewer.frame()
+  const lines = frame.split("\n")
+  const breadcrumbLine = lines.findIndex((line) => line.includes("Comment 1"))
+  const nameLine = lines.findIndex((line) => line.trimStart().startsWith("baseline"))
+  expect(breadcrumbLine).toBeGreaterThanOrEqual(0)
+  expect(nameLine).toBeGreaterThan(breadcrumbLine)
+  expect(frame).toContain("1 of 2")
 
   await viewer.press("]")
   await viewer.until(() => texts(viewer.find("media-viewer-breadcrumb")).join(" ").includes("Comment 2"))

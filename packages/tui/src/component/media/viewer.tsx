@@ -500,39 +500,41 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
       flexDirection="column"
     >
       {/* The image preview dialog's header, whose esc ignores the release of a drag or selection over it. */}
-      <box marginTop={roomy() ? 1 : 0} paddingX={2} flexDirection="row" justifyContent="space-between" gap={2}>
-        <text
-          attributes={
-            (newDesigns() ? TextAttributes.NONE : TextAttributes.BOLD) |
-            (fileActions.hovered() && mediaPath(current()) ? TextAttributes.UNDERLINE : TextAttributes.NONE)
-          }
-          fg={theme.text.base}
-          wrapMode="none"
-          truncate
-          flexShrink={1}
-          selectable={false}
-          onMouseOver={fileActions.onMouseOver}
-          onMouseOut={fileActions.onMouseOut}
-          {...nameClick}
-        >
-          {mediaName(current())}
-        </text>
-        <box flexDirection="row" gap={2} flexShrink={0}>
-          <text fg={theme.text.muted} selectable={false}>
-            {`${index() + 1} of ${items.length}`}
+      <box marginTop={roomy() ? 1 : 0} paddingX={2} flexDirection="column-reverse" flexShrink={0}>
+        <box flexDirection="row" justifyContent="space-between" gap={2} flexShrink={0}>
+          <text
+            attributes={
+              (newDesigns() ? TextAttributes.NONE : TextAttributes.BOLD) |
+              (fileActions.hovered() && mediaPath(current()) ? TextAttributes.UNDERLINE : TextAttributes.NONE)
+            }
+            fg={theme.text.base}
+            wrapMode="none"
+            truncate
+            flexShrink={1}
+            selectable={false}
+            onMouseOver={fileActions.onMouseOver}
+            onMouseOut={fileActions.onMouseOut}
+            {...nameClick}
+          >
+            {mediaName(current())}
           </text>
-          <text fg={theme.text.muted} selectable={false} {...closeClick}>
-            esc
-          </text>
+          <box flexDirection="row" gap={2} flexShrink={0}>
+            <text fg={theme.text.muted} selectable={false}>
+              {`${index() + 1} of ${items.length}`}
+            </text>
+            <text fg={theme.text.muted} selectable={false} {...closeClick}>
+              esc
+            </text>
+          </box>
         </box>
+        <Show when={breadcrumb().length > 0}>
+          <box id="media-viewer-breadcrumb" flexShrink={0}>
+            <text fg={theme.text.muted} wrapMode="word" selectable={false}>
+              {breadcrumb().join(" › ")}
+            </text>
+          </box>
+        </Show>
       </box>
-      <Show when={breadcrumb().length > 0}>
-        <box id="media-viewer-breadcrumb" paddingX={2} flexShrink={0}>
-          <text fg={theme.text.muted} wrapMode="word" selectable={false}>
-            {breadcrumb().join(" › ")}
-          </text>
-        </box>
-      </Show>
       <box
         id="media-viewer-stage"
         flexGrow={1}
