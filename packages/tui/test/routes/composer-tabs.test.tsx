@@ -114,11 +114,14 @@ test("the session's own image and video jobs count and open the jobs tab", () =>
   })
 
   expect(counts).toEqual({ scripts: 0, images: 1, videos: 2, subagents: 0, shells: 1 })
-  expect(busyTab(counts)).toBe("jobs")
+  expect(busyTab(counts)).toBe("shell")
+  expect(busyTab({ ...counts, shells: 0 })).toBe("jobs")
 })
 
-test("the picker opens on running subagents whatever else runs", () => {
-  for (const scripts of [0, 1, 2])
-    for (const shells of [0, 1, 2])
-      expect(busyTab({ scripts, images: 1, videos: 1, subagents: 1, shells })).toBe("subagents")
+test("the picker prioritizes running shells, then running subagents", () => {
+  for (const scripts of [0, 1, 2]) {
+    expect(busyTab({ scripts, images: 1, videos: 1, subagents: 1, shells: 0 })).toBe("subagents")
+    for (const shells of [1, 2])
+      expect(busyTab({ scripts, images: 1, videos: 1, subagents: 1, shells })).toBe("shell")
+  }
 })
