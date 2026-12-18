@@ -639,6 +639,179 @@ it.effect("batches per-host PR summaries, deduplicates concurrent list calls, an
     const otherSession = Session.ID.make("ses_pr_other")
     const otherList = yield* store.list(reader, ["github.com"], otherSession, false, overrides)
     expect(otherList.pullRequests.map((p) => p.label)).toEqual(["acme/app#13"])
+
+    // CI checks are never fetched during list/get preloading
+    expect(calls.filter((c) => c.kind === "checks")).toHaveLength(0)
+  }),
+)
+
+it.effect("parses and sorts PR CI checks and fetches them lazily with singleflight caching", () =>
+  Effect.gen(function* () {
+    const url = "https://github.com/acme/app/pull/42"
+    const payload = JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            headRefOid: "abc1234567890",
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: "abc1234567890",
+                    statusCheckRollup: {
+                      state: "FAILURE",
+                      contexts: {
+                        totalCount: 6,
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            id: "cr_pass",
+                            name: "lint",
+                            status: "COMPLETED",
+                            conclusion: "SUCCESS",
+                            isRequired: true,
+                            detailsUrl: "https://github.com/acme/app/runs/1",
+                            startedAt: "2026-12-18T10:00:00Z",
+                            completedAt: "2026-12-18T10:00:24Z",
+                            checkSuite: { workflowRun: { workflow: { name: "ci" } } },
+                          },
+                          {
+                            __typename: "CheckRun",
+                            id: "cr_skip",
+                            name: "deploy-preview",
+                            status: "COMPLETED",
+                            conclusion: "SKIPPED",
+                            isRequired: false,
+                          },
+                          {
+                            __typename: "CheckRun",
+                            id: "cr_fail_opt",
+                            name: "e2e",
+                            status: "COMPLETED",
+                            conclusion: "TIMED_OUT",
+                            isRequired: false,
+                            detailsUrl: "https://github.com/acme/app/runs/2",
+                          },
+                          {
+                            __typename: "CheckRun",
+                            id: "cr_fail_req",
+                            name: "unit",
+                            status: "COMPLETED",
+                            conclusion: "FAILURE",
+                            isRequired: true,
+                            detailsUrl: "https://github.com/acme/app/runs/3",
+                          },
+                          {
+                            __typename: "StatusContext",
+                            id: "sc_pend",
+                            context: "jenkins/build",
+                            state: "PENDING",
+                            isRequired: true,
+                            description: "Building #4812",
+                            targetUrl: "https://ci.example.com/4812",
+                            createdAt: "2026-12-18T10:01:00Z",
+                          },
+                          {
+                            __typename: "CheckRun",
+                            id: "cr_cancel",
+                            name: "bench",
+                            status: "COMPLETED",
+                            conclusion: "CANCELLED",
+                            isRequired: false,
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    })
+
+    const parsed = CustomPullRequestsPlugin.parseDetailChecks(url, payload)
+    expect(parsed).toMatchObject({
+      url,
+      headSha: "abc1234567890",
+      state: "failed",
+      total: 6,
+      failed: 2,
+      pending: 1,
+      cancelled: 1,
+      passed: 1,
+      skipped: 1,
+    })
+    expect(parsed?.checks.map((c) => [c.name, c.state, Boolean(c.required)])).toEqual([
+      ["unit", "failed", true],
+      ["e2e", "failed", false],
+      ["jenkins/build", "pending", true],
+      ["bench", "cancelled", false],
+      ["lint", "passed", true],
+      ["deploy-preview", "skipped", false],
+    ])
+    expect(parsed?.checks[2]?.description).toBe("Building #4812")
+    expect(parsed?.checks[4]?.workflow).toBe("ci")
+
+    const empty = CustomPullRequestsPlugin.parseDetailChecks(
+      url,
+      JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              headRefOid: "def5678",
+              commits: { nodes: [{ commit: { oid: "def5678", statusCheckRollup: null } }] },
+            },
+          },
+        },
+      }),
+    )
+    expect(empty).toEqual({
+      url,
+      headSha: "def5678",
+      state: "neutral",
+      total: 0,
+      passed: 0,
+      failed: 0,
+      pending: 0,
+      skipped: 0,
+      cancelled: 0,
+      checks: [],
+    })
+    expect(CustomPullRequestsPlugin.parseDetailChecks(url, "not json")).toBeUndefined()
+
+    let ghCalls = 0
+    let failNext = false
+    const store = CustomPullRequestsPlugin.createPullRequestStore((_host, _query, kind) =>
+      Effect.gen(function* () {
+        if (kind !== "checks") return undefined
+        ghCalls++
+        yield* Effect.yieldNow
+        if (failNext) return { exitCode: 1, stdout: "" }
+        return { exitCode: 0, stdout: payload }
+      }),
+    )
+
+    // Concurrent checks() calls deduplicate via singleflight
+    const [first, second] = yield* Effect.all([store.checks(url, true), store.checks(url, true)], {
+      concurrency: "unbounded",
+    })
+    expect(ghCalls).toBe(1)
+    expect(first.checks?.failed).toBe(2)
+    expect(second.checks?.failed).toBe(2)
+
+    // Non-fresh call hits cache without another gh invocation
+    const cached = yield* store.checks(url, false)
+    expect(ghCalls).toBe(1)
+    expect(cached.stale).toBe(false)
+    expect(cached.checks?.total).toBe(6)
+
+    // Transient failure on fresh refresh preserves cached value
+    failNext = true
+    const afterFailure = yield* store.checks(url, true)
+    expect(ghCalls).toBe(2)
+    expect(afterFailure.checks?.total).toBe(6)
   }),
 )
 

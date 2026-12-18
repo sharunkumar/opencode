@@ -96,6 +96,40 @@ export const FileDiffs = Schema.Struct({
   files: Schema.Array(DiffFile),
 })
 
+export const CheckState = Schema.Literals(["failed", "pending", "passed", "skipped", "cancelled"])
+export type CheckState = typeof CheckState.Type
+
+export const RollupState = Schema.Literals(["failed", "pending", "passed", "neutral"])
+export type RollupState = typeof RollupState.Type
+
+export interface CheckItem extends Schema.Schema.Type<typeof CheckItem> {}
+export const CheckItem = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  workflow: Schema.String.pipe(optional),
+  state: CheckState,
+  conclusion: Schema.String.pipe(optional),
+  required: Schema.Boolean.pipe(optional),
+  url: Schema.String.pipe(optional),
+  description: Schema.String.pipe(optional),
+  startedAt: Schema.String.pipe(optional),
+  completedAt: Schema.String.pipe(optional),
+})
+
+export interface Checks extends Schema.Schema.Type<typeof Checks> {}
+export const Checks = Schema.Struct({
+  url: Schema.String,
+  headSha: Schema.String.pipe(optional),
+  state: RollupState,
+  total: Schema.Number,
+  passed: Schema.Number,
+  failed: Schema.Number,
+  pending: Schema.Number,
+  skipped: Schema.Number,
+  cancelled: Schema.Number,
+  checks: Schema.Array(CheckItem),
+})
+
 const ListInput = Schema.toStandardSchemaV1(
   Schema.Struct({ sessionID: Session.ID, wait: Schema.Boolean.pipe(optional) }),
 )
@@ -117,6 +151,13 @@ const GetOutput = Schema.toStandardSchemaV1(
 const FilesOutput = Schema.toStandardSchemaV1(
   Schema.Struct({
     diff: FileDiffs.pipe(optional),
+    stale: Schema.Boolean,
+  }),
+)
+
+const ChecksOutput = Schema.toStandardSchemaV1(
+  Schema.Struct({
+    checks: Checks.pipe(optional),
     stale: Schema.Boolean,
   }),
 )
@@ -143,6 +184,7 @@ export const Contract = Rpc.define({
     list: { input: ListInput, output: ListOutput },
     get: { input: GetInput, output: GetOutput },
     files: { input: GetInput, output: FilesOutput },
+    checks: { input: GetInput, output: ChecksOutput },
     add: { input: MutateInput, output: AddOutput },
     remove: { input: MutateInput, output: RemoveOutput },
   },

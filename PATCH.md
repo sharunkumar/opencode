@@ -179,7 +179,7 @@ The plugins `custom.context` and `custom.sidebar.context` (TUI) list the instruc
 
 ## Pull Request Sidebar
 
-The plugins `custom.pull-requests` and `custom.sidebar.pull-requests` (TUI) incrementally index pull requests linked across the full session transcript (including before compaction) as `owner/repo#n`, batching status lookups per host via `gh` with a process-wide shared cache, singleflight deduplication, and background preloading. Each session keeps its own PR list (transcript links plus persisted per-session add/remove overrides) while sharing the GitHub metadata cache process-wide. Models and consumer plugins can list, inspect (including base/head SHAs, multi-line comment ranges, diff sides, and raw hunks), fetch cached per-file PR diffs, and add/remove session PRs via the `opencode.pull_requests` tool or RPC. Click an entry to open a native PR preview modal from cache (status, title, author, branches, diff stats, collapsible rendered Markdown description, GitHub-style unresolved review thread cards with syntax-highlighted diff hunks and full file-diff toggle, refresh, copy URL, remove from list, and open in browser). The plugin option `hosts` adds enterprise hosts.
+The plugins `custom.pull-requests` and `custom.sidebar.pull-requests` (TUI) track pull requests linked in a session as `owner/repo#n` (with per-session add/remove support via `opencode.pull_requests` or the UI) and look up their status via `gh`. Click an entry to open a PR preview modal showing its description, unresolved review threads, file diffs, and an on-demand CI checks view (`c`). The plugin option `hosts` adds enterprise hosts.
 
 ## Cancel Tool
 

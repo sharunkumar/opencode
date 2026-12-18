@@ -13,7 +13,9 @@ type StoreState = {
   summaries: Record<string, CustomPullRequests.Summary>
   details: Record<string, CustomPullRequests.Detail>
   fileDiffs: Record<string, CustomPullRequests.FileDiffs>
+  checks: Record<string, CustomPullRequests.Checks>
   refreshing: Record<string, boolean>
+  refreshingChecks: Record<string, boolean>
 }
 
 interface PullRequestStore extends PullRequestDialogStore {
@@ -32,12 +34,15 @@ function createPullRequestStore(context: Plugin.Context): PullRequestStore {
     summaries: {},
     details: {},
     fileDiffs: {},
+    checks: {},
     refreshing: {},
+    refreshingChecks: {},
   })
   const rpc = context.client.rpc(CustomPullRequests.Contract)
   const sessionInflight = new Map<string, string>()
   const detailInflight = new Map<string, Promise<void>>()
   const filesInflight = new Map<string, Promise<void>>()
+  const checksInflight = new Map<string, Promise<void>>()
 
   const bump = (event: { readonly data: { readonly sessionID: string } }) => {
     setState("turn", event.data.sessionID, (n = 0) => n + 1)
@@ -178,6 +183,26 @@ function createPullRequestStore(context: Plugin.Context): PullRequestStore {
     return run
   }
 
+  const loadChecks = (url: string, directory: string | undefined, fresh: boolean): Promise<void> => {
+    const key = `${url}:${fresh ? "1" : "0"}`
+    const existing = checksInflight.get(key)
+    if (existing) return existing
+    const options = directory ? { location: { directory } } : undefined
+    setState("refreshingChecks", url, true)
+    const run = rpc
+      .checks({ url, fresh: fresh || undefined }, options)
+      .then((res) => {
+        if (res.checks) setState("checks", url, reconcile(res.checks, { key: "id" }))
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        setState("refreshingChecks", url, false)
+        checksInflight.delete(key)
+      })
+    checksInflight.set(key, run)
+    return run
+  }
+
   const removeFromSession = (sessionID: string, url: string, directory: string | undefined): Promise<void> => {
     const options = directory ? { location: { directory } } : undefined
     return rpc
@@ -194,11 +219,14 @@ function createPullRequestStore(context: Plugin.Context): PullRequestStore {
     summary: (url) => state.summaries[url],
     detail: (url) => state.details[url],
     fileDiffs: (url) => state.fileDiffs[url],
+    checks: (url) => state.checks[url],
     refreshing: (url) => Boolean(state.refreshing[url]),
+    refreshingChecks: (url) => Boolean(state.refreshingChecks[url]),
     refreshSession,
     prefetch,
     loadDetail,
     loadFiles,
+    loadChecks,
     removeFromSession,
     dispose: () => disposers.reverse().forEach((cleanup) => cleanup()),
   }

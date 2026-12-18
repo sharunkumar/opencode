@@ -130,6 +130,82 @@ const GhRestFiles = Schema.fromJsonString(
   Schema.Union([Schema.Array(GhRestFile), Schema.Array(Schema.Array(GhRestFile))]),
 )
 
+const GhCheckRunNode = Schema.Struct({
+  __typename: Schema.Literal("CheckRun"),
+  id: Schema.String,
+  name: Schema.String,
+  status: Schema.String,
+  conclusion: Schema.optional(Schema.NullOr(Schema.String)),
+  isRequired: Schema.optional(Schema.Boolean),
+  detailsUrl: Schema.optional(Schema.NullOr(Schema.String)),
+  title: Schema.optional(Schema.NullOr(Schema.String)),
+  startedAt: Schema.optional(Schema.NullOr(Schema.String)),
+  completedAt: Schema.optional(Schema.NullOr(Schema.String)),
+  checkSuite: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        app: Schema.optional(Schema.NullOr(Schema.Struct({ name: Schema.String }))),
+        workflowRun: Schema.optional(
+          Schema.NullOr(
+            Schema.Struct({
+              workflow: Schema.optional(Schema.NullOr(Schema.Struct({ name: Schema.String }))),
+            }),
+          ),
+        ),
+      }),
+    ),
+  ),
+})
+
+const GhStatusContextNode = Schema.Struct({
+  __typename: Schema.Literal("StatusContext"),
+  id: Schema.String,
+  context: Schema.String,
+  state: Schema.String,
+  isRequired: Schema.optional(Schema.Boolean),
+  description: Schema.optional(Schema.NullOr(Schema.String)),
+  targetUrl: Schema.optional(Schema.NullOr(Schema.String)),
+  createdAt: Schema.optional(Schema.NullOr(Schema.String)),
+})
+
+const GhCheckContextNode = Schema.Union([GhCheckRunNode, GhStatusContextNode])
+
+const GhChecksResponse = Schema.fromJsonString(
+  Schema.Struct({
+    data: Schema.Struct({
+      repository: Schema.NullOr(
+        Schema.Struct({
+          pullRequest: Schema.NullOr(
+            Schema.Struct({
+              headRefOid: Schema.optional(Schema.NullOr(Schema.String)),
+              commits: Schema.Struct({
+                nodes: Schema.Array(
+                  Schema.NullOr(
+                    Schema.Struct({
+                      commit: Schema.Struct({
+                        oid: Schema.optional(Schema.NullOr(Schema.String)),
+                        statusCheckRollup: Schema.NullOr(
+                          Schema.Struct({
+                            state: Schema.String,
+                            contexts: Schema.Struct({
+                              totalCount: Schema.Number,
+                              nodes: Schema.Array(Schema.NullOr(GhCheckContextNode)),
+                            }),
+                          }),
+                        ),
+                      }),
+                    }),
+                  ),
+                ),
+              }),
+            }),
+          ),
+        }),
+      ),
+    }),
+  }),
+)
+
 export interface ParsedMeta {
   readonly number: number
   readonly title: string
@@ -734,5 +810,213 @@ export function parsePullRequestFiles(
     ...(shas?.baseSha ? { baseSha: shas.baseSha } : {}),
     ...(shas?.headSha ? { headSha: shas.headSha } : {}),
     files,
+  }
+}
+
+const CHECK_STATE_ORDER: Record<CustomPullRequests.CheckState, number> = {
+  failed: 0,
+  pending: 1,
+  cancelled: 2,
+  passed: 3,
+  skipped: 4,
+}
+
+function normalizeCheckRunState(status: string, conclusion?: string | null): CustomPullRequests.CheckState {
+  if (status.toUpperCase() !== "COMPLETED") return "pending"
+  switch ((conclusion ?? "").toUpperCase()) {
+    case "SUCCESS":
+      return "passed"
+    case "FAILURE":
+    case "TIMED_OUT":
+    case "ACTION_REQUIRED":
+    case "STARTUP_FAILURE":
+      return "failed"
+    case "CANCELLED":
+      return "cancelled"
+    case "SKIPPED":
+    case "NEUTRAL":
+    case "STALE":
+      return "skipped"
+    default:
+      return "pending"
+  }
+}
+
+function normalizeStatusContextState(state: string): CustomPullRequests.CheckState {
+  switch (state.toUpperCase()) {
+    case "SUCCESS":
+      return "passed"
+    case "FAILURE":
+    case "ERROR":
+      return "failed"
+    default:
+      return "pending"
+  }
+}
+
+function normalizeRollupState(
+  raw: string,
+  counts: { failed: number; pending: number; passed: number; total: number },
+): CustomPullRequests.RollupState {
+  if (counts.total === 0) return "neutral"
+  switch (raw.toUpperCase()) {
+    case "FAILURE":
+    case "ERROR":
+      return "failed"
+    case "PENDING":
+    case "EXPECTED":
+      return "pending"
+    case "SUCCESS":
+      return "passed"
+    default:
+      if (counts.failed > 0) return "failed"
+      if (counts.pending > 0) return "pending"
+      if (counts.passed > 0) return "passed"
+      return "neutral"
+  }
+}
+
+function cleanSingleLine(value: string | null | undefined, max = 160): string | undefined {
+  if (!value) return undefined
+  const line = value.replace(/s+/g, " ").trim()
+  if (!line) return undefined
+  return line.length <= max ? line : line.slice(0, max - 1).trimEnd() + "…"
+}
+
+export function detailChecksQuery(owner: string, repo: string, number: number): string {
+  return `query {
+  repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(repo)}) {
+    pullRequest(number: ${number}) {
+      headRefOid
+      commits(last: 1) {
+        nodes {
+          commit {
+            oid
+            statusCheckRollup {
+              state
+              contexts(first: 100) {
+                totalCount
+                nodes {
+                  __typename
+                  ... on CheckRun {
+                    id
+                    name
+                    status
+                    conclusion
+                    isRequired(pullRequestNumber: ${number})
+                    detailsUrl
+                    title
+                    startedAt
+                    completedAt
+                    checkSuite {
+                      app { name }
+                      workflowRun {
+                        workflow { name }
+                      }
+                    }
+                  }
+                  ... on StatusContext {
+                    id
+                    context
+                    state
+                    isRequired(pullRequestNumber: ${number})
+                    description
+                    targetUrl
+                    createdAt
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`
+}
+
+export function parseDetailChecks(url: string, stdout: string): CustomPullRequests.Checks | undefined {
+  const parsed = Option.getOrUndefined(Schema.decodeUnknownOption(GhChecksResponse)(stdout))
+  const pr = parsed?.data.repository?.pullRequest
+  if (!pr) return undefined
+  const commit = pr.commits.nodes.find((node): node is NonNullable<typeof node> => node !== null)?.commit
+  const headSha = commit?.oid ?? pr.headRefOid ?? undefined
+  const rollup = commit?.statusCheckRollup
+  if (!rollup) {
+    return {
+      url,
+      ...(headSha ? { headSha } : {}),
+      state: "neutral",
+      total: 0,
+      passed: 0,
+      failed: 0,
+      pending: 0,
+      skipped: 0,
+      cancelled: 0,
+      checks: [],
+    }
+  }
+
+  const checks: CustomPullRequests.CheckItem[] = rollup.contexts.nodes
+    .filter((node): node is NonNullable<typeof node> => node !== null)
+    .map((node) => {
+      if (node.__typename === "CheckRun") {
+        const state = normalizeCheckRunState(node.status, node.conclusion)
+        const workflow = node.checkSuite?.workflowRun?.workflow?.name ?? node.checkSuite?.app?.name ?? undefined
+        const conclusion =
+          node.status.toUpperCase() === "COMPLETED" ? (node.conclusion ?? undefined) : node.status
+        const description = cleanSingleLine(node.title)
+        return {
+          id: node.id,
+          name: node.name,
+          ...(workflow ? { workflow } : {}),
+          state,
+          ...(conclusion ? { conclusion } : {}),
+          ...(node.isRequired ? { required: true } : {}),
+          ...(node.detailsUrl ? { url: node.detailsUrl } : {}),
+          ...(description && description !== node.name ? { description } : {}),
+          ...(node.startedAt ? { startedAt: node.startedAt } : {}),
+          ...(node.completedAt ? { completedAt: node.completedAt } : {}),
+        }
+      }
+      const state = normalizeStatusContextState(node.state)
+      const description = cleanSingleLine(node.description)
+      return {
+        id: node.id,
+        name: node.context,
+        state,
+        conclusion: node.state,
+        ...(node.isRequired ? { required: true } : {}),
+        ...(node.targetUrl ? { url: node.targetUrl } : {}),
+        ...(description && description !== node.context ? { description } : {}),
+        ...(node.createdAt ? { startedAt: node.createdAt } : {}),
+      }
+    })
+    .sort((a, b) => {
+      const orderDiff = CHECK_STATE_ORDER[a.state] - CHECK_STATE_ORDER[b.state]
+      if (orderDiff !== 0) return orderDiff
+      const reqDiff = (b.required ? 1 : 0) - (a.required ? 1 : 0)
+      if (reqDiff !== 0) return reqDiff
+      return a.name.localeCompare(b.name)
+    })
+
+  const passed = checks.filter((c) => c.state === "passed").length
+  const failed = checks.filter((c) => c.state === "failed").length
+  const pending = checks.filter((c) => c.state === "pending").length
+  const skipped = checks.filter((c) => c.state === "skipped").length
+  const cancelled = checks.filter((c) => c.state === "cancelled").length
+  const total = Math.max(rollup.contexts.totalCount, checks.length)
+
+  return {
+    url,
+    ...(headSha ? { headSha } : {}),
+    state: normalizeRollupState(rollup.state, { failed, pending, passed, total }),
+    total,
+    passed,
+    failed,
+    pending,
+    skipped,
+    cancelled,
+    checks,
   }
 }
