@@ -256,3 +256,117 @@ test("the retained 64 KiB tail starts on a whole character", async () => {
   await app.waitFor(() => app.copied.length > 0)
   expect(app.copied).toEqual([rest])
 })
+
+test("floating shell preview follows up/down selection across multiple running shells", async () => {
+  const temporary = await tmpdir()
+  const location = { directory: `${temporary.path}/multi` }
+  const shells: ShellInfo[] = [
+    {
+      id: "sh_one",
+      command: "bun run dev:api",
+      cwd: location.directory,
+      shell: "/bin/sh",
+      file: `${temporary.path}/one.out`,
+      status: "running",
+      metadata: { sessionID: "ses_multi" },
+      time: { started: 0 },
+    },
+    {
+      id: "sh_two",
+      command: "bun run dev:web",
+      cwd: location.directory,
+      shell: "/bin/sh",
+      file: `${temporary.path}/two.out`,
+      status: "running",
+      metadata: { sessionID: "ses_multi" },
+      time: { started: 1 },
+    },
+  ]
+  const outputs: Record<string, string> = {
+    sh_one: "API listening on :4000\n",
+    sh_two: "Web server ready on :5173\n",
+  }
+  const requests: URL[] = []
+  const events = createEventStream()
+  const envelope = (data: unknown) => json({ location, data })
+  const api = createApi(
+    createFetch((url) => {
+      if (!url.pathname.startsWith("/api/shell")) return undefined
+      requests.push(url)
+      if (url.pathname === "/api/shell") return envelope(shells)
+      const shell = shells.find((item) => url.pathname === `/api/shell/${item.id}`)
+      if (shell) return envelope(shell)
+      const out = shells.find((item) => url.pathname === `/api/shell/${item.id}/output`)
+      if (!out) return undefined
+      const bytes = Buffer.from(outputs[out.id] ?? "")
+      const cursor = Math.min(Number(url.searchParams.get("cursor") ?? 0), bytes.length)
+      const end = Math.min(cursor + Number(url.searchParams.get("limit") ?? 65536), bytes.length)
+      return envelope({ output: bytes.subarray(cursor, end).toString(), cursor: end, size: bytes.length, truncated: false })
+    }, events).fetch,
+  )
+
+  function MultiShells() {
+    const data = useData()
+    const [open, setOpen] = createSignal(true)
+    onMount(() => void data.shell.sync(location))
+    return (
+      <box flexDirection="column" height="100%" justifyContent="flex-end">
+        <Composer sessionID="ses_multi" open={open()} defaultTab="shell" onClose={() => setOpen(false)} />
+      </box>
+    )
+  }
+
+  const app = await testRender(
+    () => (
+      <TestTuiContexts directory={temporary.path} paths={{ state: temporary.path }}>
+        <TuiAppProvider value={{ name: "test", version: "test", channel: "test" }}>
+          <StorageProvider>
+            <ConfigProvider config={createTuiResolvedConfig()}>
+              <RouteProvider initialRoute={{ type: "session", sessionID: "ses_multi" }}>
+                <ClientProvider api={api}>
+                  <DataProvider directory={temporary.path}>
+                    <ThemeProvider mode="dark" source={emptyThemeSource}>
+                      <Keymap.Provider>
+                        <ToastProvider>
+                          <ShellOutputPollInterval.Provider value={10}>
+                            <DialogProvider>
+                              <MultiShells />
+                            </DialogProvider>
+                          </ShellOutputPollInterval.Provider>
+                        </ToastProvider>
+                      </Keymap.Provider>
+                    </ThemeProvider>
+                  </DataProvider>
+                </ClientProvider>
+              </RouteProvider>
+            </ConfigProvider>
+          </StorageProvider>
+        </TuiAppProvider>
+      </TestTuiContexts>
+    ),
+    { width: 100, height: 30, kittyKeyboard: true, targetFps: 60 },
+  )
+  try {
+    app.renderer.start()
+    await app.waitForFrame((frame) => frame.includes("API listening on :4000") && frame.includes("1/2"))
+
+    app.mockInput.pressArrow("down")
+    await app.waitForFrame(
+      (frame) => frame.includes("Web server ready on :5173") && frame.includes("2/2") && !frame.includes("API listening"),
+    )
+
+    app.mockInput.pressArrow("up")
+    await app.waitForFrame(
+      (frame) => frame.includes("API listening on :4000") && frame.includes("1/2") && !frame.includes("Web server ready"),
+    )
+
+    app.mockInput.pressArrow("up")
+    await app.waitForFrame((frame) => !frame.includes("API listening on :4000"))
+    const count = requests.length
+    await Bun.sleep(60)
+    expect(requests).toHaveLength(count)
+  } finally {
+    app.renderer.destroy()
+    await temporary[Symbol.asyncDispose]()
+  }
+})

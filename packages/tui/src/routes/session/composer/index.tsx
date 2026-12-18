@@ -1,5 +1,5 @@
 import { createEffect, createMemo, For, onCleanup, Show } from "solid-js"
-import { TextAttributes } from "@opentui/core"
+import { type BoxRenderable, TextAttributes } from "@opentui/core"
 import { useTheme } from "../../../context/theme"
 import { SplitBorder } from "../../../ui/border"
 import { Keymap } from "../../../context/keymap"
@@ -31,12 +31,15 @@ export function Composer(props: ComposerProps) {
     props.onClose?.()
   }
 
+  let anchor: BoxRenderable | undefined
+
   const ctx = {
     register: tabs.register,
     active(id: string) {
       return props.open && tabs.active() === id
     },
     close,
+    anchor: () => anchor,
   }
 
   const keymap = Keymap.use()
@@ -67,7 +70,13 @@ export function Composer(props: ComposerProps) {
 
   return (
     <ComposerContext.Provider value={ctx}>
-      <box flexShrink={0} visible={props.open}>
+      <box
+        ref={(el: BoxRenderable) => {
+          anchor = el
+        }}
+        flexShrink={0}
+        visible={props.open}
+      >
         <box
           {...SplitBorder}
           border={["left"]}

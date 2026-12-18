@@ -131,9 +131,9 @@ The expanded vertical rail uses a T3 Code–style layout while horizontal tabs r
 
 In the vertical tab rail, persistent background jobs (not one-off foreground shell commands) render distinct Nerd Font markers for background shells and background Code Mode jobs when nothing else (busy, attention, unread) takes the indicator. In the expanded rail, a subagent with a running background job stays visible in the subtree and carries the marker on its own row instead of the parent tab (compact vertical tabs roll it up to the parent).
 
-## Composer Picker Shell Priority (TUI)
+## Composer Picker Shell Priority & Live Preview (TUI)
 
-Opening the composer picker (`down`) prioritizes the Shell tab whenever a shell is running, ahead of Subagents and Scripts/Jobs.
+Opening the composer picker (`down`) prioritizes the Shell tab whenever a shell is running, ahead of Subagents and Scripts/Jobs. While navigating shells with `up`/`down`, a floating window above the composer previews the selected shell's live output.
 
 ## Subagent List Order (TUI)
 

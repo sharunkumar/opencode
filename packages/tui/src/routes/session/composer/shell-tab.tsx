@@ -7,7 +7,7 @@ import { useTheme } from "../../../context/theme"
 import { Keymap } from "../../../context/keymap"
 import { useComposerTab } from "./context"
 import { useDialog } from "../../../ui/dialog"
-import { DialogShellOutput } from "../../../component/dialog-shell-output"
+import { DialogShellOutput, ShellOutputPreview } from "../../../component/dialog-shell-output"
 
 export function ShellTab(props: { sessionID: string }) {
   const data = useData()
@@ -23,6 +23,7 @@ export function ShellTab(props: { sessionID: string }) {
 
   const [store, setStore] = createStore({ selected: 0 })
   let scroll: ScrollBoxRenderable | undefined
+  let previewScroll: ScrollBoxRenderable | undefined
 
   const selectedEntry = createMemo(() => entries()[store.selected])
 
@@ -95,6 +96,22 @@ export function ShellTab(props: { sessionID: string }) {
         run: open,
       },
       {
+        bind: "pageup",
+        title: "Scroll shell preview up",
+        group: "Composer",
+        run() {
+          previewScroll?.scrollBy(-Math.max(1, previewScroll.height - 1))
+        },
+      },
+      {
+        bind: "pagedown",
+        title: "Scroll shell preview down",
+        group: "Composer",
+        run() {
+          previewScroll?.scrollBy(Math.max(1, previewScroll.height - 1))
+        },
+      },
+      {
         id: "composer.shell.kill",
         title: "Kill shell command",
         group: "Composer",
@@ -112,6 +129,20 @@ export function ShellTab(props: { sessionID: string }) {
 
   return (
     <Show when={composer.active("shell")}>
+      <Show when={dialog.stack.length === 0 && selectedEntry()}>
+        {(entry) => (
+          <ShellOutputPreview
+            shell={entry()}
+            location={entry().location}
+            index={store.selected}
+            total={entries().length}
+            anchor={composer.anchor}
+            onScrollRef={(el) => {
+              previewScroll = el
+            }}
+          />
+        )}
+      </Show>
       <scrollbox scrollbarOptions={{ visible: false }} maxHeight={5} ref={(r: ScrollBoxRenderable) => (scroll = r)}>
         <Show when={entries().length > 0} fallback={<text fg={theme.text.muted}> No shell commands</text>}>
           <For each={entries()}>
