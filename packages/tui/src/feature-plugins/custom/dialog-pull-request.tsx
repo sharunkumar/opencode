@@ -465,7 +465,7 @@ export function DialogPullRequest(props: {
                                   <span style={{ fg: theme.text.muted }}>{expanded() ? "▾ " : "▸ "}</span>
                                   {location()}
                                   <Show when={thread.outdated}>
-                                    <span style={{ fg: theme.text.muted }}> [outdated]</span>
+                                    <span style={{ fg: theme.text.feedback.warning.base }}> Outdated</span>
                                   </Show>
                                 </text>
                                 <box flexDirection="row" gap={1} flexShrink={0}>
