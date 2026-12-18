@@ -99,6 +99,10 @@ A `shell` call inside `execute` takes no `timeout` and runs until exit; only the
 
 With `full_codemode`, `shell` remains a direct tool and also stays in the `execute` catalog, so models can call it either directly or as `tools.shell(...)`.
 
+## Code Mode Reserved Globals in Catalog Instructions
+
+The Code Mode catalog instructions dynamically list every active host global and cell binding (`tools`, `search`, `sessionID`, `inputs`, plus active extensions such as `fetch`, `path`, `Bun`, `agent`, `llm`) so models do not shadow them with top-level declarations.
+
 ## Direct Search Tools with `full_codemode`
 
 With `full_codemode`, `glob`, `grep`, and `webfetch` remain direct tools instead of being hidden.

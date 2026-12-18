@@ -214,6 +214,14 @@ const runExtensions = (mode: Mode) => [
 ]
 const extensions = runExtensions({ full: true, agents: true })
 
+export const reservedGlobals = (mode: Mode): ReadonlyArray<string> => [
+  "tools",
+  "search",
+  "sessionID",
+  ...(mode.full ? ["inputs"] : []),
+  ...runExtensions(mode).flatMap((ext) => Object.keys(ext.globals)),
+]
+
 const executionServices = (
   context: ToolContext,
   permission: Permission.Interface,
@@ -1235,7 +1243,7 @@ const codemodeOverrides = (tool: Info) => {
 const isPinned = (registration: Info) =>
   (codemodeOverrides(registration)?.pinned ?? registration.options?.pinned) === true
 
-export const catalog = (inventory: Inventory) => {
+export const catalog = (inventory: Inventory, mode?: Mode) => {
   const pinned = new Set(Array.from(inventory.tools.values()).filter(isPinned).map(qualifiedName))
   const registered = new Map(Array.from(inventory.tools.values(), (tool, index) => [qualifiedName(tool), index]))
   const root: CatalogNode = { children: new Map() }
@@ -1254,6 +1262,7 @@ export const catalog = (inventory: Inventory) => {
     }
   return {
     tools: renderCatalog(root),
+    ...(mode ? { globals: reservedGlobals(mode) } : {}),
   } satisfies CodeModeCatalog.Inventory
 }
 

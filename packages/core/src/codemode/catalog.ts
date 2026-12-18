@@ -24,6 +24,7 @@ export type Namespace = {
 
 export type Inventory = {
   readonly tools: ReadonlyArray<Tool | Namespace>
+  readonly globals?: ReadonlyArray<string>
 }
 
 const Path = Schema.Array(Schema.String)
@@ -69,8 +70,12 @@ Tools with signatures below are ready to call on \`tools\` with \`await\`. For a
 export function build(inventory: Inventory): Catalog {
   const entries = inventory.tools.toSorted(byName)
   const tools = entries.filter((entry): entry is Tool => entry.type === "tool")
+  const reserved =
+    inventory.globals && inventory.globals.length > 0
+      ? `\n\nReserved host globals (do not declare as top-level variables): ${inventory.globals.map((name) => `\`${name}\``).join(", ")}.`
+      : ""
   return Rendered.make({
-    header,
+    header: header + reserved,
     blocks: [
       ...tools.flatMap((tool) => (tool.pinned ? [listing("tool", [tool.name], tool.signature, tool.description)] : [])),
       ...other(tools.filter((tool) => !tool.pinned).toSorted((left, right) => (left.order ?? 0) - (right.order ?? 0))),
