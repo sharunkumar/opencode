@@ -292,14 +292,14 @@ fn save(list: &[Server]) {
 /// `checkServerHealth`: `/api/info` with Basic auth (`username` defaulting to `"opencode"`, and
 /// `password`), if any. Healthy only on OpenCode's own answer: a sign-in page a captive portal
 /// redirects to isn't a server. Blocks: off the app's thread only.
-pub fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout: Duration) -> Health {
+pub async fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout: Duration) -> Health {
     use opencode_kit::servers::probe::{RequestError, info};
     let mut http = opencode_kit::servers::HttpBase {
         url: url.to_owned(),
         username: username.map(str::trim).filter(|u| !u.is_empty()).map(str::to_owned),
         password: password.map(str::to_owned),
     };
-    let res = info(&http, timeout);
+    let res = info(&http, timeout).await;
     if let Some(pw) = http.password.as_mut() {
         machine::wipe_string(pw);
     }
@@ -308,6 +308,15 @@ pub fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout:
         Err(RequestError::Status(401 | 403)) => Health::Unauthorized,
         Err(_) => Health::Unreachable,
     }
+}
+
+pub(super) async fn check_secret(url: &str, username: Option<&str>, password: Option<&machine::SecretString>, timeout: Duration) -> Health {
+    let mut pw = password.map(|s| s.expose_secret(str::to_owned));
+    let health = check(url, username, pw.as_deref(), timeout).await;
+    if let Some(p) = pw.as_mut() {
+        machine::wipe_string(p);
+    }
+    health
 }
 
 /// `servers.add`: by address, replacing the one saved there; `servers::health` picks up the
@@ -366,5 +375,110 @@ pub fn put_back(server: Server, index: usize) {
 pub fn remove_offering(s: &mut App, url: &str) {
     if let Some((server, index)) = remove(url) {
         crate::undo::offer(s, opencode_i18n::t!("rune.undo.serverRemoved"), crate::undo::Undoable::Server { server, index });
+    }
+}
+
+/// Wires desktop's process-wide directory and local-server policy resolvers into [`sidecar`].
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn init_sidecar() {
+    sidecar_adapter::init();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod sidecar_adapter {
+    use std::cell::RefCell;
+
+    use opencode_kit::servers::ServerKey;
+    use rune::{LiveRegion, Tx};
+
+    use super::sidecar::VERSION_NOTICE;
+    use super::sidecar::host::{
+        NoticeToast, NoticeToastKind, SidecarEnv, SidecarHost, WindowNotice, configure,
+    };
+    use super::{has_local_server_slot, health, local_server_disabled};
+    use crate::App;
+    use crate::status_toast::{self, DesktopToastAction, Entry, ToastButton, ToastHost};
+
+    pub(super) fn init() {
+        configure(SidecarEnv {
+            data_dir: crate::dirs::data,
+            official_dirs: crate::dirs::official,
+            #[cfg(unix)]
+            rooted: crate::dirs::rooted,
+            managed_allowed: || !crate::headless() && has_local_server_slot(),
+            local_server_disabled,
+        });
+    }
+
+    fn toast_entry(toast: NoticeToast) -> Entry {
+        let restart_button = || {
+            ToastButton::primary(
+                opencode_i18n::t!("rune.sidecar.versionMismatch.restart"),
+                DesktopToastAction::RestartLocalServer,
+            )
+            .with_key("toast-restart-local-server")
+        };
+        match toast.kind {
+            NoticeToastKind::Mismatch | NoticeToastKind::Failed => Entry {
+                icon: Some(&rune_theme_opencode::icons::CIRCLE_EXCLAMATION),
+                buttons: vec![restart_button()],
+                ..Entry::new(toast.title, Some(toast.description), true)
+            },
+            NoticeToastKind::Restarting => Entry {
+                loading: true,
+                ..Entry::new(toast.title, Some(toast.description), true)
+            },
+            NoticeToastKind::Restarted => Entry {
+                icon: Some(&rune_theme_opencode::icons::CIRCLE_CHECK),
+                ..Entry::new(toast.title, Some(toast.description), false)
+            },
+        }
+    }
+
+    impl SidecarHost for App {
+        fn version_notice_slot(&self) -> Option<&RefCell<WindowNotice>> {
+            self.kernel.slots.try_untracked(&VERSION_NOTICE)
+        }
+
+        fn show_retry_toast(&mut self, title: &str, description: String) {
+            status_toast::say(self, title, description);
+        }
+
+        fn show_notice_toast(&mut self, replace_id: Option<u64>, toast: NoticeToast) -> Option<u64> {
+            let urgent = toast.kind == NoticeToastKind::Failed;
+            let secs = (toast.kind == NoticeToastKind::Restarted).then_some(status_toast::DURATION);
+            let entry = toast_entry(toast);
+            if let Some(id) = replace_id
+                && status_toast::update_id(self, id, entry.clone(), secs)
+            {
+                let Entry { title, description, .. } = entry;
+                let words = match description.as_deref() {
+                    Some(d) if !d.is_empty() => format!("{title}. {d}"),
+                    _ => title,
+                };
+                ToastHost::announce(self, words, LiveRegion::Polite);
+                if urgent {
+                    ToastHost::announce_urgent(self);
+                }
+                return None;
+            }
+            *self.diag.status = match entry.description.as_deref() {
+                Some(d) if !d.is_empty() => format!("{}: {d}", entry.title),
+                _ => entry.title.clone(),
+            };
+            let id = status_toast::show(self, entry, secs);
+            if urgent {
+                ToastHost::announce_urgent(self);
+            }
+            Some(id)
+        }
+
+        fn dismiss_toast(&mut self, id: u64) {
+            status_toast::dismiss_id(self, id);
+        }
+
+        fn nudge_sidecar_health(&self, tx: &mut Tx) {
+            health::nudge(self, &ServerKey::sidecar(), tx);
+        }
     }
 }

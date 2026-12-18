@@ -87,7 +87,7 @@ impl session_view::TimelineHost for App {
             && !*self.appearance_state.reduced_motion
     }
     fn smooth_scroll(&self) -> bool {
-        self.settings.smooth_timeline() && !*self.appearance_state.reduced_motion
+        session_view::TimelineHost::smooth_timeline(self)
     }
     fn timeline_tiles(&self) -> bool {
         self.settings.timeline_tiles()
@@ -173,6 +173,12 @@ impl session_view::TimelineHost for App {
     }
     fn code_wrap_overrides(&self) -> Option<&std::collections::HashMap<String, bool>> {
         state::code_wrap_overrides(self)
+    }
+    fn code_wrap_session_stamp(&self, session: &str) -> u64 {
+        self.kernel.slots.untracked(&CODE_WRAP).session_stamp(session)
+    }
+    fn code_wrap_row_info(&self, row_key: &str) -> (u64, bool) {
+        self.kernel.slots.untracked(&CODE_WRAP).row_info(row_key)
     }
     fn set_code_wrap_override(&mut self, key: String, value: Option<bool>) {
         if self.kernel.slots.untracked(&CODE_WRAP).get(&key) == value {

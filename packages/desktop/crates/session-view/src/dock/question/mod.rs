@@ -3,19 +3,25 @@
 //! `spring-height.tsx`) on `docks.morph` (`dock::knobs`) and morphs back once answered or
 //! dismissed with the composer draft intact.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 
 use opencode_kit::model::{Field, FieldKind, Pending};
 use rune::{Key, KeyEvent, KeyPlatform, TextEdit, Tx};
 use serde_json::Value;
 
-use super::{DockHost, knobs, morph};
+use super::{BoundRequest, DockHost, DockKind, RenderedDock, knobs, morph};
 
 mod bytes;
 mod shared;
 mod composer;
 mod composer_fold;
+
+use shared::{
+    answered_in, editing_key, ensure_dock, has_typed_text_in, initial_focus_for, option_value,
+    pick_focus_in, place_for, place_in, problem_in, resting_option_in,
+};
 
 pub use composer_fold::{
     ActiveForm, Effect, Event, FoldPhase, HeaderPointer, InputModality, State, step,
@@ -80,16 +86,23 @@ impl ArrivalGuard {
 
 /// The question's face, composer-integrated (`opencode#66825`).
 pub fn face<S: DockHost>(s: &S, p: &crate::palette::Pal) -> Option<Vec<rune::El>> {
-    match asking(s) {
-        Some(f) => {
-            s.dock().arrival_guard.borrow_mut().step(ArrivalEvent::Shown { form: &f.id, now: s.clock() });
-        }
-        None => {
-            s.dock().arrival_guard.borrow_mut().step(ArrivalEvent::Hidden);
-            return None;
-        }
-    }
-    composer::face(s, p)
+    let Some(f) = asking(s) else {
+        s.dock()
+            .arrival_guard
+            .borrow_mut()
+            .step(ArrivalEvent::Hidden);
+        return None;
+    };
+    s.dock()
+        .arrival_guard
+        .borrow_mut()
+        .step(ArrivalEvent::Shown {
+            form: &f.id,
+            now: s.clock(),
+        });
+    let bound = BoundRequest::capture(s, &f.id, &f.session);
+    s.dock().set_rendered(Some(RenderedDock { kind: DockKind::Question, bound: std::rc::Rc::clone(&bound) }));
+    Some(composer::face(s, p, &f, bound))
 }
 
 /// Active question UI [`State`], tab/highlight cursor, answers by `form/key`, permission queue, and secret drafts.
@@ -104,6 +117,9 @@ pub struct Dock {
     pub permission: super::permission::QueueState,
     pub(super) permission_sync: RefCell<Option<super::permission::SettledSync>>,
     arrival_guard: RefCell<ArrivalGuard>,
+    rendered: RefCell<Option<RenderedDock>>,
+    rendered_region: Cell<Option<u64>>,
+    rendered_epoch: Cell<u64>,
     pub secret: super::secret::State,
 }
 
@@ -114,6 +130,47 @@ impl Dock {
 
     pub fn is_minimized(&self, form: &str) -> bool {
         self.state.for_form(form).is_some_and(|a| a.fold == FoldPhase::Minimized)
+    }
+
+    pub(crate) fn set_rendered(&self, next: Option<RenderedDock>) {
+        if self.rendered.borrow().as_ref() != next.as_ref() {
+            *self.rendered.borrow_mut() = next;
+        }
+    }
+
+    pub(crate) fn rendered_for(&self, kind: DockKind) -> Option<std::rc::Rc<BoundRequest>> {
+        self.rendered.borrow().as_ref().filter(|r| r.kind == kind).map(|r| std::rc::Rc::clone(&r.bound))
+    }
+
+    /// Clears the rendered dock record without mutating the enclosing slot's tracked version.
+    pub fn clear_rendered(&self) {
+        self.rendered_region.set(None);
+        if self.rendered.borrow().is_some() {
+            *self.rendered.borrow_mut() = None;
+        }
+    }
+
+    /// Forces a cached dock region to rebuild when this window's rendered dock no longer matches
+    /// `region` (e.g. after visiting Home/Draft/Settings or another tab's dock), and clears the
+    /// record immediately when no dock should be shown.
+    pub fn prepare_region(&self, region: Option<u64>) -> u64 {
+        match region {
+            Some(r) => {
+                if self.rendered_region.get() != Some(r) {
+                    self.rendered_epoch.set(self.rendered_epoch.get().wrapping_add(1));
+                }
+                self.rendered_epoch.get()
+            }
+            None => {
+                self.clear_rendered();
+                0
+            }
+        }
+    }
+
+    /// Records that the dock region closure for `region` just built its current face.
+    pub fn mark_region_built(&self, region: Option<u64>) {
+        self.rendered_region.set(region);
     }
 
     pub(super) fn note_interacted(&self, form: &str) {
@@ -131,6 +188,10 @@ impl Dock {
         self.custom.retain(|k| !k.starts_with(&prefix));
         step(&mut self.state, Event::Forget(form));
         self.arrival_guard.get_mut().step(ArrivalEvent::Forget(form));
+        if self.rendered.get_mut().as_ref().is_some_and(|r| r.bound.id == form) {
+            *self.rendered.get_mut() = None;
+            *self.rendered_region.get_mut() = None;
+        }
         if matches!(&self.permission, super::permission::QueueState::Showing { request_id, .. } if request_id == form) {
             super::permission::step(&mut self.permission, super::permission::QueueEvent::Clear);
             *self.permission_sync.get_mut() = None;
@@ -193,22 +254,16 @@ pub(super) fn focus_in_options(focused: Option<&str>) -> bool {
     matches!(focused, None | Some("q-custom" | "q-custom-mark")) || focused.is_some_and(|k| k.starts_with("q-opt-") || k.starts_with("q-options-"))
 }
 
-#[inline(never)]
-fn initial_focus_in(d: &Dock, f: &Form) -> String {
-    let (tab, _) = place_in(d, f);
-    let n = rows(&f.fields[tab]).len();
-    if n == 0 || (d.custom_on(&f.key(tab)) && has_typed_text_in(d, f, tab, false)) {
-        "q-input".to_owned()
-    } else {
-        format!("q-options-{tab}")
-    }
-}
-
 /// Element key taking focus when the dock opens (`land()`, `session-question-dock-classic.tsx:299-305`).
 pub fn initial_focus<S: DockHost>(s: &S) -> String {
-    let Some(f) = asking(s) else { return "q-opt-0".to_owned() };
-    if s.dock().is_minimized(&f.id) { return "q-minimize".to_owned(); }
-    initial_focus_in(s.dock(), &f)
+    with_asking(s, |id, _, fields| {
+        if s.dock().is_minimized(id) {
+            "q-minimize".to_owned()
+        } else {
+            initial_focus_for(s.dock(), id, fields)
+        }
+    })
+    .unwrap_or_else(|| "q-opt-0".to_owned())
 }
 
 /// `question-custom-input` (`question-prompt.css:398-409`, `question-prompt-experimental.css`): 6 lines max.
@@ -247,6 +302,14 @@ pub fn rows(f: &Field) -> Vec<(String, String, String)> {
     f.options.iter().map(|o| (o.value.clone(), if o.label.is_empty() { o.value.clone() } else { o.label.clone() }, o.description.clone())).collect()
 }
 
+pub(super) fn row_count(f: &Field) -> usize {
+    if f.kind == FieldKind::Boolean {
+        2
+    } else {
+        f.options.len()
+    }
+}
+
 pub fn has_custom(f: &Field) -> bool {
     f.kind != FieldKind::Boolean && (f.custom || f.options.is_empty())
 }
@@ -263,26 +326,11 @@ pub(super) enum Problem {
     Max(usize),
 }
 
-#[inline(never)]
-fn problem_in(d: &Dock, f: &Form, tab: usize) -> Option<Problem> {
-    let field = &f.fields[tab];
-    let k = f.key(tab);
-    let n = d.picks.get(&k).map_or(0, Vec::len) + usize::from(d.custom_on(&k) && has_typed_text_in(d, f, tab, true));
-    if n == 0 {
-        return field.required.then_some(match field.min_items {
-            Some(min) if min > 1 => Problem::Min(min),
-            _ => Problem::Required,
-        });
-    }
-    if let Some(min) = field.min_items && n < min { return Some(Problem::Min(min)); }
-    if let Some(max) = field.max_items && n > max { return Some(Problem::Max(max)); }
-    None
-}
-
 pub(super) fn problem<S: DockHost>(s: &S, f: &Form, tab: usize) -> Option<Problem> { problem_in(s.dock(), f, tab) }
 
 pub struct Form {
     pub id: String,
+    pub session: String,
     pub fields: Vec<Field>,
 }
 
@@ -298,74 +346,89 @@ impl Form {
     }
 }
 
-pub fn asking<S: DockHost>(s: &S) -> Option<Form> {
+pub(super) fn with_asking<S: DockHost, R>(
+    s: &S,
+    f: impl FnOnce(&str, &str, &[Field]) -> R,
+) -> Option<R> {
     let active = s.active_session_id()?;
-    let is_child = s.dock_parent(active).is_some();
-    s.dock_pending(active).into_iter().find_map(|p| match p {
-        Pending::Form { id, session, fields, secret: None, .. }
-            if !fields.is_empty() && (!is_child || super::permission::under(s, &session, active)) =>
+    let mut is_child = None;
+    let mut f = Some(f);
+    let mut out = None;
+    s.visit_dock_pending(active, &mut |p| {
+        if let Pending::Form { id, session, fields, secret: None, .. } = p
+            && !fields.is_empty()
+            && (!*is_child.get_or_insert_with(|| s.dock_parent(active).is_some())
+                || super::permission::under(s, session, active))
         {
-            Some(Form { id, fields })
+            if let Some(f) = f.take() {
+                out = Some(f(id, session, fields));
+            }
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
         }
-        _ => None,
+    });
+    out
+}
+
+pub fn asking<S: DockHost>(s: &S) -> Option<Form> {
+    with_asking(s, |id, session, fields| Form {
+        id: id.to_owned(),
+        session: session.to_owned(),
+        fields: fields.to_vec(),
     })
 }
 
-pub fn id<S: DockHost>(s: &S) -> Option<String> {
-    asking(s).map(|f| f.id)
+pub(super) fn asking_matches<S: DockHost>(s: &S, bound: &BoundRequest) -> bool {
+    bound.matches_context(s)
+        && with_asking(s, |id, session, _| id == bound.id && session == bound.session)
+            .unwrap_or(false)
 }
 
-#[inline(never)]
-pub(super) fn place_in(d: &Dock, f: &Form) -> (usize, usize) {
-    match d.state.for_form(&f.id) {
-        Some(_) => (d.tab.min(f.fields.len() - 1), d.focus),
-        None => (0, pick_focus_in(d, f, 0)),
+pub(super) fn asking_for<S: DockHost>(s: &S, bound: &BoundRequest) -> Option<Form> {
+    if !bound.matches_context(s) {
+        return None;
     }
+    with_asking(s, |id, session, fields| {
+        (id == bound.id && session == bound.session).then(|| Form {
+            id: id.to_owned(),
+            session: session.to_owned(),
+            fields: fields.to_vec(),
+        })
+    })
+    .flatten()
+}
+
+pub fn id<S: DockHost>(s: &S) -> Option<String> {
+    with_asking(s, |id, _, _| id.to_owned())
+}
+
+pub(super) fn has_asking<S: DockHost>(s: &S) -> bool {
+    with_asking(s, |_, _, _| ()).is_some()
 }
 
 pub(super) fn place<S: DockHost>(s: &S, f: &Form) -> (usize, usize) { place_in(s.dock(), f) }
 
-#[inline(never)]
-fn ensure_dock<'a>(d: &'a mut Dock, f: &Form) -> &'a mut Dock {
-    if d.state.for_form(&f.id).is_none() {
-        let focus = pick_focus_in(d, f, 0);
-        (d.tab, d.focus) = (0, focus);
-        step(&mut d.state, Event::Ensure { form: &f.id, focus });
-    }
-    d
-}
-
 pub(super) fn dock<'a, S: DockHost>(s: &'a mut S, f: &Form) -> &'a mut Dock { ensure_dock(s.dock_mut(), f) }
-
-#[inline(never)]
-fn resting_option_in(d: &Dock, f: &Form, tab: usize) -> usize {
-    let picks = d.picks.get(&f.key(tab));
-    rows(&f.fields[tab]).iter().position(|(v, ..)| picks.is_some_and(|p| p.contains(v))).unwrap_or(0)
-}
 
 /// Resting highlight index when the list takes focus (`session-question-dock-classic.tsx:287-292`).
 pub(super) fn resting_option<S: DockHost>(s: &S, f: &Form, tab: usize) -> usize { resting_option_in(s.dock(), f, tab) }
-
-#[inline(never)]
-fn pick_focus_in(d: &Dock, f: &Form, tab: usize) -> usize {
-    if d.custom_on(&f.key(tab)) && has_custom(&f.fields[tab]) { rows(&f.fields[tab]).len() } else { resting_option_in(d, f, tab) }
-}
 
 pub(super) fn pick_focus<S: DockHost>(s: &S, f: &Form, tab: usize) -> usize { pick_focus_in(s.dock(), f, tab) }
 
 pub(super) fn busy<S: DockHost>(s: &S, f: &Form) -> bool { s.dock_busy(&f.id) }
 
-pub(super) fn editing<S: DockHost>(s: &S, f: &Form, tab: usize) -> bool { s.dock().typed.get(&f.key(tab)).is_some_and(|t| t.focused) }
-
-#[inline(never)]
-fn has_typed_text_in(d: &Dock, f: &Form, tab: usize, trimmed: bool) -> bool {
-    d.typed.get(&f.key(tab)).is_some_and(|t| if trimmed { !t.text.trim().is_empty() } else { !t.text.is_empty() })
-}
+pub(super) fn editing<S: DockHost>(s: &S, f: &Form, tab: usize) -> bool { editing_key(s.dock(), &f.id, &f.fields[tab].key) }
 
 pub(super) fn has_typed_text<S: DockHost>(s: &S, f: &Form, tab: usize, trimmed: bool) -> bool { has_typed_text_in(s.dock(), f, tab, trimmed) }
 
 pub fn takes_text<S: DockHost>(s: &S) -> bool {
-    asking(s).is_some_and(|f| editing(s, &f, place(s, &f).0))
+    with_asking(s, |id, _, fields| {
+        let d = s.dock();
+        let (tab, _) = place_for(d, id, fields);
+        editing_key(d, id, &fields[tab].key)
+    })
+    .unwrap_or(false)
 }
 
 fn active_input<S: DockHost>(s: &S) -> Option<(Form, usize)> {
@@ -375,7 +438,8 @@ fn active_input<S: DockHost>(s: &S) -> Option<(Form, usize)> {
 }
 
 pub fn can_insert_text<S: DockHost>(s: &S) -> bool {
-    active_input(s).is_some()
+    with_asking(s, |id, _, fields| s.dock().focused_field(id, fields).is_some() && !s.dock_busy(id))
+        .unwrap_or(false)
 }
 
 /// Focused custom-answer field marked active for external insertion (`packages/app/src/session/requests/question-machine.ts:204-209`).
@@ -533,7 +597,7 @@ pub(super) fn focus_on_morph<S: DockHost>(s: &mut S, from_composer: bool, tx: &m
     if !busy(s, &f) && (from_composer || focus_in_dock(tx.focused()) || tx.focus_within("composer")) {
         let target = initial_focus(s);
         let (tab, _) = place(s, &f);
-        let (n, minimized) = (rows(&f.fields[tab]).len(), dock(s, &f).is_minimized(&f.id));
+        let (n, minimized) = (row_count(&f.fields[tab]), dock(s, &f).is_minimized(&f.id));
         if target == "q-input" {
             step(&mut dock(s, &f).state, Event::ActiveOption(None));
             enter_field(s, &f, tab);
@@ -556,18 +620,12 @@ pub fn leave_field<S: DockHost>(s: &mut S) {
     let Some(f) = asking(s) else { return };
     let (tab, _) = place(s, &f);
     blur_typing(s, &f, tab);
-    let n = rows(&f.fields[tab]).len();
+    let n = row_count(&f.fields[tab]);
     if n > 0 {
         land_composer_resting(s, &f, tab, n);
     } else {
         dock(s, &f).focus = n;
     }
-}
-
-#[inline(never)]
-fn answered_in(d: &Dock, f: &Form, tab: usize) -> bool {
-    let k = f.key(tab);
-    d.picks.get(&k).is_some_and(|p| !p.is_empty()) || (d.custom_on(&k) && has_typed_text_in(d, f, tab, true))
 }
 
 pub(super) fn answered<S: DockHost>(s: &S, f: &Form, tab: usize) -> bool { answered_in(s.dock(), f, tab) }
@@ -599,11 +657,6 @@ fn stop_typing_in(d: &mut Dock, f: &Form, tab: usize) {
 pub(super) fn stop_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) { stop_typing_in(s.dock_mut(), f, tab); }
 
 #[inline(never)]
-fn option_value(f: &Form, tab: usize, i: usize) -> Option<String> {
-    rows(&f.fields[tab]).into_iter().nth(i).map(|(value, ..)| value)
-}
-
-#[inline(never)]
 fn select_in(d: &mut Dock, f: &Form, tab: usize, value: String, clear_typed: bool) {
     let k = f.key(tab);
     if f.multi(tab) {
@@ -632,7 +685,7 @@ pub(super) fn start_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
     if !busy(s, f) {
         let k = f.key(tab);
         let d = dock(s, f);
-        d.focus = rows(&f.fields[tab]).len();
+        d.focus = row_count(&f.fields[tab]);
         mark_custom_active(d, &k, f.multi(tab));
         enter_field(s, f, tab);
     }

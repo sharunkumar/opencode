@@ -3,6 +3,8 @@
 //! (`ComposerHost::composer_face`) and back once it's answered, here or anywhere else. Desktop
 //! and embedder apps both draw it from here; the host says what's pending and sends the replies.
 
+use std::ops::ControlFlow;
+
 use opencode_kit::model::Pending;
 use rune::{Anim, Color, El, KeyEvent, Shadow, SpringPair, TextStyle, Transition, Tx, row, text};
 
@@ -38,6 +40,16 @@ pub trait DockHost: ComposerHost {
     fn dock_mut(&mut self) -> &mut Dock;
     /// The open requests in session `id`'s family (a subagent's show on its root).
     fn dock_pending(&self, id: &str) -> Vec<Pending>;
+    /// Visits open requests in session `id`'s family in the same order as [`Self::dock_pending`]
+    /// without cloning non-matching entries, recording the same tracked-state dependencies.
+    /// Stop early by returning [`ControlFlow::Break`].
+    fn visit_dock_pending(&self, id: &str, f: &mut dyn FnMut(&Pending) -> ControlFlow<()>) {
+        for p in &self.dock_pending(id) {
+            if f(p).is_break() {
+                break;
+            }
+        }
+    }
     /// O(1) stamp covering pending requests for `id` and session lineage affecting them.
     /// Returning [`DockPendingStamp::Empty`] fast-paths empty frames before querying auto-accept or
     /// `dock_pending(id)`, while [`DockPendingStamp::NonEmpty`] skips `dock_pending(id)` on settled
@@ -86,28 +98,77 @@ pub trait DockHost: ComposerHost {
     fn dock_shortcut(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
         false
     }
+    /// Active server key for the viewed session, when the host can switch between servers.
+    fn dock_server(&self) -> Option<&str> {
+        None
+    }
     /// The height of the pane the dock sits in, which a long question keeps to part of.
     fn dock_pane_h(&self) -> Option<f32> {
         ["story-session", "panel"].into_iter().find_map(|k| rune::memo::layout_with(k, |r| r[3]))
     }
 }
 
+/// Which dock face variant owns a [`RenderedDock`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DockKind {
+    Question,
+    Secret,
+    Permission,
+}
+
+/// Request currently rendered by the window's dock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RenderedDock {
+    pub kind: DockKind,
+    pub bound: std::rc::Rc<BoundRequest>,
+}
+
+/// Identity of the rendered dock request, captured by handlers so a stale callback from another
+/// session, server, or request cannot act on the currently active request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BoundRequest {
+    pub server: Option<String>,
+    pub active_session: Option<String>,
+    pub id: String,
+    pub session: String,
+}
+
+impl BoundRequest {
+    pub(crate) fn capture<S: DockHost>(s: &S, id: &str, session: &str) -> std::rc::Rc<Self> {
+        std::rc::Rc::new(Self {
+            server: s.dock_server().map(str::to_owned),
+            active_session: s.active_session_id().map(str::to_owned),
+            id: id.to_owned(),
+            session: session.to_owned(),
+        })
+    }
+
+    pub(crate) fn matches_context<S: DockHost>(&self, s: &S) -> bool {
+        s.dock_server() == self.server.as_deref()
+            && s.active_session_id().is_some_and(|a| Some(a) == self.active_session.as_deref())
+    }
+}
+
 /// The composer's face while a request waits: the question's form, else the permission.
 pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
-    question::face(s, p).or_else(|| secret::face(s, p)).or_else(|| permission::face(s, p))
+    let shown = question::face(s, p).or_else(|| secret::face(s, p)).or_else(|| permission::face(s, p));
+    if shown.is_none() {
+        s.dock().clear_rendered();
+    }
+    shown
 }
 
 /// Whether the face draws its own surfaces instead of the composer's card: the composer-integrated
 /// question dock (`opencode#66825`) and the permission dock draw their own cards.
 pub fn bare<S: DockHost>(s: &S) -> bool {
-    question::id(s).is_some() || secret::id(s).is_some() || permission::asked(s).is_some()
+    question::has_asking(s) || secret::has_asking(s) || permission::has_asked(s)
 }
 
 pub use opencode_ui::palette::flat;
 
 /// What stands in the composer's place, by id: the question's form, else a permission.
 pub fn shown<S: DockHost>(s: &S) -> Option<String> {
-    question::id(s).or_else(|| secret::id(s)).or_else(|| permission::asked(s).map(|p| p.id().to_owned()))
+    question::id(s).or_else(|| secret::id(s)).or_else(|| permission::id(s))
 }
 
 /// A dock (a question or a permission) opened or closed: the surface springs to its new face,
@@ -119,6 +180,7 @@ pub fn morph<S: DockHost>(s: &mut S, tx: &mut Tx) {
     tx.motion_curve(knobs::morph(s.knobs()));
     tx.follow_edge();
     if shown(s).is_none() {
+        s.dock().clear_rendered();
         if s.dock_refocus() {
             s.composer_edit_mut().focused = true;
         }

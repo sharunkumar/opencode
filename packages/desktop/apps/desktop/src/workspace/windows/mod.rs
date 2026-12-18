@@ -13,7 +13,9 @@ use std::cell::RefCell;
 use std::sync::mpsc::Receiver;
 
 use opencode_kit::client::{Incoming, Request, Write};
-use rune::{AppHandle, WindowHandle};
+use rune::AppHandle;
+#[cfg(not(target_arch = "wasm32"))]
+use rune::WindowHandle;
 
 use crate::App;
 
@@ -39,16 +41,19 @@ mod tray;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) mod tear_stories;
 
+pub use close::handle;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use close::app_handle_of;
 pub use open::{new_window, open_settings_window};
 pub use persistence::quit_saved;
-pub use settings_sync::{sync_color_scheme, sync_keep_service_running, sync_server_removed, sync_settings, sync_zoom};
+pub use settings_sync::{sync_color_scheme, sync_keep_service_running, sync_sections, sync_server_removed, sync_settings, sync_zoom};
 pub use shown::{
     any_other_window_unreported, other_windows_shown, sync_shown,
     visit_other_windows_cached_user_messages,
 };
 pub(crate) use shown::{
     any_other_live_window, any_other_window_page_work_in_flight, any_window_settings_open,
-    other_windows_all_shown, other_windows_all_shown_scoped, other_windows_use_server, session_shown_servers,
+    other_windows_all_shown, other_windows_all_shown_scoped, other_windows_use_server, session_shown_servers, session_window, window_shows_session,
 };
 
 /// Persistent frame key and window id for the singleton popped-out Settings window
@@ -205,6 +210,8 @@ struct Open {
     settings_open: bool,
     /// Stamp of `(tabs, route)` when `shown` was last refreshed.
     shown_stamp: u64,
+    /// Currently routed `(server, session_id)`, when this window's route is `Route::Session`.
+    active_session: Option<(opencode_kit::servers::ServerKey, String)>,
     /// Every `(server, session_id)` this window holds in its tabs or active route, so another
     /// window resting (`App::rest`) never evicts a session still open here.
     shown: Vec<(opencode_kit::servers::ServerKey, String)>,
@@ -456,6 +463,7 @@ pub fn register(id: &str, handle: WindowHandle, app: AppHandle<App>, mut life: l
             reported: false,
             settings_open: life.is_settings(),
             shown_stamp: 0,
+            active_session: None,
             shown: Vec::new(),
             servers: Vec::new(),
             pages: Vec::new(),
@@ -504,10 +512,10 @@ pub fn any_focused() -> bool {
 
 /// Whether any window of the app currently holds OS focus.
 ///
-/// On macOS and Windows, `rune_notify::app_focused()` asks the OS directly. On Linux,
-/// `rune_notify::app_focused()` always returns `false` because Wayland has no process-wide
-/// foreground query, so we read the focus state tracked from each window's `on_focus` events.
-#[cfg(not(target_arch = "wasm32"))]
+/// On macOS, Windows, and `wasm32`, `rune_notify::app_focused()` asks the host directly (tab
+/// visibility and `document.hasFocus()` on web). On Linux, `rune_notify::app_focused()` always
+/// returns `false` because Wayland has no process-wide foreground query, so we read the focus
+/// state tracked from each window's `on_focus` events.
 pub(crate) fn app_focused(s: &App) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -712,20 +720,6 @@ fn close_settings_window() {
     }
 }
 
-/// Window `id`'s native handle, while it's open (always `None` on single-window `wasm32`).
-#[cfg(target_arch = "wasm32")]
-#[inline]
-pub fn handle(_id: &str) -> Option<WindowHandle> {
-    None
-}
-
-/// Window `id`'s native handle, while it's open (a kept window has closed: its frame was saved
-/// as it did).
-#[cfg(not(target_arch = "wasm32"))]
-pub fn handle(id: &str) -> Option<WindowHandle> {
-    OPEN.with(|o| o.borrow().iter().find(|w| w.id == id && w.life != life::Life::Kept).map(|w| w.handle.clone()))
-}
-
 /// The most recently focused open main window (`Life::Open`): its id, native handle, and app
 /// handle.
 #[cfg(not(target_arch = "wasm32"))]
@@ -770,7 +764,7 @@ pub fn view_scale(s: &App) -> f32 {
 
 /// A window's own reads and writes on `server`. The event stream is its server's, which every
 /// window on it shares (`peer`).
-pub fn connect(server: &opencode_kit::client::Server, wake: rune::Waker) -> (rune::task::Queue<Request>, rune::task::Queue<Write>, Receiver<Incoming>) {
+pub fn connect(server: &opencode_kit::client::Server, wake: rune::Waker) -> (opencode_kit::async_task::AsyncQueue<Request>, opencode_kit::async_task::AsyncQueue<Write>, Receiver<Incoming>) {
     opencode_kit::client::connect_workers(server.clone(), wake)
 }
 

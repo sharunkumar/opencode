@@ -129,8 +129,8 @@ const TABLE: &[Entry] = &[
         s.close_session_tab_key(tx);
         true
     }),
-    // Archive session, which toggles (`use-session-commands.tsx:609-614`, `keybind: "mod+shift+s"`).
-    // A held key's repeats archive nothing: each would archive the session the last one opened.
+    // Hide until reply, where Desktop archives (`use-session-commands.tsx:609-614`, `keybind: "mod+shift+s"`).
+    // A held key's repeats hide nothing: each would hide the session the last one opened.
     direct(Bind::ArchiveSession, Phase::AfterPlugins, true, |s, tx| {
         tx.key_repeat() || crate::commands::run_bind(s, Bind::ArchiveSession, tx)
     }),
@@ -217,6 +217,44 @@ pub(crate) fn validate(commands: &opencode_kernel::CommandRegistry<App>) {
             );
         }
     }
+}
+
+/// Dispatches window, command, and plugin shortcuts from a focused input or the window fallback.
+/// `with_field_sequence` feeds `key_sequence::field_key` first (callers that already ran it early
+/// pass `false`); `with_dictation` checks `dictation::key` (the window fallback already ran it).
+/// Yields to the focused text field when `ev` is an `Option` (macOS) or `AltGr` (non-macOS)
+/// chord producing a printable ASCII layout character, after stepping any pending chord.
+pub(crate) fn dispatch_shortcut(
+    s: &mut App,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+    with_field_sequence: bool,
+    with_dictation: bool,
+) -> bool {
+    if with_field_sequence && crate::key_sequence::field_key(s, ev, tx) {
+        return true;
+    }
+    if crate::keys::yields_to_layout_text(ev, tx) {
+        return false;
+    }
+    if crate::settings::pages::shortcuts::run_bound(s, ev, tx)
+        || (with_dictation && crate::dictation::key(s, ev, tx))
+        || crate::background::key(s, ev, tx)
+        || crate::find::shortcut(s, ev, tx)
+        || crate::commands::key(s, ev, tx)
+        || crate::plugin_host::key(s, ev, tx)
+    {
+        return true;
+    }
+    if tx.focused().is_some() && Bind::PastePlain.matches_tx(ev, tx) {
+        tx.request_paste();
+        return true;
+    }
+    if let Some(forward) = crate::history::bracket(ev, tx) {
+        s.navigate(forward, tx);
+        return true;
+    }
+    run(s, ev, tx)
 }
 
 /// Dispatches non-macOS window menu accelerators (`Phase::WindowAccelerator`).
