@@ -1,4 +1,4 @@
-import { createMemo, For, Show, createEffect, onMount, onCleanup } from "solid-js"
+import { createMemo, For, Show, createEffect, onMount, onCleanup, useContext } from "solid-js"
 import { createStore } from "solid-js/store"
 import { TextAttributes, ScrollBoxRenderable } from "@opentui/core"
 import { useData } from "../../../context/data"
@@ -7,7 +7,8 @@ import { useTheme } from "../../../context/theme"
 import { Keymap } from "../../../context/keymap"
 import { useComposerTab } from "./context"
 import { useDialog } from "../../../ui/dialog"
-import { DialogShellOutput, ShellOutputPreview } from "../../../component/dialog-shell-output"
+import { DialogShellOutput, ShellOutputPollInterval } from "../../../component/dialog-shell-output"
+import { ShellOutputPreview } from "../../../component/shell-output-preview"
 
 export function ShellTab(props: { sessionID: string }) {
   const data = useData()
@@ -16,6 +17,7 @@ export function ShellTab(props: { sessionID: string }) {
   const composer = useComposerTab()
   const shortcuts = Keymap.useShortcuts()
   const dialog = useDialog()
+  const pollInterval = useContext(ShellOutputPollInterval)
 
   const entries = createMemo(() =>
     data.shell.listBySession(props.sessionID).filter((shell) => shell.status === "running"),
@@ -136,6 +138,7 @@ export function ShellTab(props: { sessionID: string }) {
             location={entry().location}
             index={store.selected}
             total={entries().length}
+            pollInterval={pollInterval}
             anchor={composer.anchor}
             onScrollRef={(el) => {
               previewScroll = el
