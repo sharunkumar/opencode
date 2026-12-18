@@ -19,6 +19,8 @@ export type MediaItem = Readonly<{
   location?: LocationRef
   /** Optional `file://` URL to the source `.svg` so the viewer can re-rasterize the cropped viewBox when zoomed. */
   svg?: string
+  /** Titled group hierarchy from a `show_group` result, outermost first, shown as the viewer breadcrumb. */
+  breadcrumb?: readonly string[]
 }>
 
 export const MEDIA_EXTENSIONS: Record<string, string> = {

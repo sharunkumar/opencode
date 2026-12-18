@@ -116,6 +116,7 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
   const scrollKeys = (rows: number) => setKeyScroll(Math.max(0, Math.min(keyOverflow(), keyOffset() + rows)))
 
   const current = () => items[index()]!
+  const breadcrumb = () => current().breadcrumb ?? []
   const failure = createMemo(() => error() ?? unsupported(current()))
   const playable = () => current().kind === "video" && !failure()
   const video = () => (playable() ? transport().player() : undefined)
@@ -525,6 +526,13 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
           </text>
         </box>
       </box>
+      <Show when={breadcrumb().length > 0}>
+        <box id="media-viewer-breadcrumb" paddingX={2} flexShrink={0}>
+          <text fg={theme.text.muted} wrapMode="word" selectable={false}>
+            {breadcrumb().join(" › ")}
+          </text>
+        </box>
+      </Show>
       <box
         id="media-viewer-stage"
         flexGrow={1}

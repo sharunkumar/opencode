@@ -108,13 +108,23 @@ export function parseShowGroup(value: unknown, depth = 0): ShowGroup | undefined
   return title ? { title, layout, items } : { layout, items }
 }
 
+export type ShowGroupEntry = {
+  readonly media: ShowMedia
+  /** Titles from the outermost group to the immediate parent group. */
+  readonly breadcrumb: readonly string[]
+}
+
+export function flattenShowGroupEntries(group: ShowGroup, breadcrumb: readonly string[] = []): ShowGroupEntry[] {
+  const trail = group.title ? [...breadcrumb, group.title] : breadcrumb
+  return group.items.flatMap((item) =>
+    item.kind === "media"
+      ? [{ media: item.media, breadcrumb: trail }]
+      : flattenShowGroupEntries(item.group, trail),
+  )
+}
+
 export function flattenShowGroup(group: ShowGroup): ShowMedia[] {
-  const out: ShowMedia[] = []
-  for (const item of group.items) {
-    if (item.kind === "media") out.push(item.media)
-    else out.push(...flattenShowGroup(item.group))
-  }
-  return out
+  return flattenShowGroupEntries(group).map((entry) => entry.media)
 }
 
 /** A script that ran more calls of the same tool than this shows them as one group, expanded on click. */

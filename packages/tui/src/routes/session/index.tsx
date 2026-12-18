@@ -127,7 +127,7 @@ import { MediaTile } from "../../component/media/tile"
 import type { MediaItem } from "../../component/media/model"
 import { usePathFormatter } from "../../context/path-format"
 import type { ShowGroup, ShowMedia } from "../../util/tool-display"
-import { flattenShowGroup, parseShowGroup, parseShowMedia } from "../../util/tool-display"
+import { flattenShowGroupEntries, parseShowGroup, parseShowMedia } from "../../util/tool-display"
 import { useLocation } from "../../context/location"
 import { Slot } from "../../plugin/render"
 import { usePlugin } from "../../plugin/context"
@@ -3300,7 +3300,12 @@ function ShowGroupView(props: { group: ShowGroup }) {
   const ctx = use()
   const media = useMedia()
   const renderer = useRenderer()
-  const gallery = createMemo(() => flattenShowGroup(props.group).map(showMediaItem))
+  const gallery = createMemo(() =>
+    flattenShowGroupEntries(props.group).map((entry) => {
+      const item = showMediaItem(entry.media)
+      return entry.breadcrumb.length > 0 ? { ...item, breadcrumb: entry.breadcrumb } : item
+    }),
+  )
   const indexed = createMemo(() => indexShowGroup(props.group, { value: 0 }))
   const open = (index: number) => {
     if (renderer.getSelection()?.getSelectedText()) return

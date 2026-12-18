@@ -5,6 +5,7 @@ import {
   executeCalls,
   finiteNumber,
   flattenShowGroup,
+  flattenShowGroupEntries,
   groupExecuteCalls,
   groupShellCalls,
   parseShowGroup,
@@ -182,6 +183,34 @@ describe("parseShowGroup", () => {
     expect(parsed?.title).toBe("Visual diff")
     expect(parsed?.layout).toBe("column")
     expect(parsed ? flattenShowGroup(parsed).map((m) => m.name) : []).toEqual(["before-1", "after-1", "summary"])
+    expect(parsed ? flattenShowGroupEntries(parsed).map((entry) => entry.breadcrumb) : []).toEqual([
+      ["Visual diff", "Pair 1"],
+      ["Visual diff", "Pair 1"],
+      ["Visual diff"],
+    ])
+  })
+
+  test("omits untitled groups from breadcrumb trails", () => {
+    const parsed = parseShowGroup({
+      layout: "column",
+      items: [
+        {
+          kind: "group",
+          group: {
+            title: "Outer",
+            layout: "column",
+            items: [
+              {
+                kind: "group",
+                group: { layout: "row", items: [{ kind: "media", media: media("a") }] },
+              },
+            ],
+          },
+        },
+        { kind: "media", media: media("b") },
+      ],
+    })
+    expect(parsed ? flattenShowGroupEntries(parsed).map((entry) => entry.breadcrumb) : []).toEqual([["Outer"], []])
   })
 
   test("ignores invalid or empty groups", () => {
