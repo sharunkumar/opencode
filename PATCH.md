@@ -155,7 +155,7 @@ Inline diffs automatically fall back from `split` to `unified` view when a patch
 
 ## Diff Line Comments (TUI)
 
-Drag down the line numbers of an edit, patch, or write block in chat to select lines, as on GitHub. The TUI sends a comment on the selected lines to the session as a prompt.
+Drag down the line numbers of an edit, patch, write, or execute file-change block in chat to select lines, as on GitHub. The TUI sends a comment on the selected lines to the session as a prompt.
 
 ## Message Actions Jump (TUI)
 

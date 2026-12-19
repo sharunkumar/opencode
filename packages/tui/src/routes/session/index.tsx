@@ -4664,7 +4664,9 @@ function PatchedFiles(props: { files: ReturnType<typeof parseScriptChanges>; par
   return (
     <box flexDirection="column" gap={1}>
       <Index each={props.files}>
-        {(file) => {
+        {(file, index) => {
+          // One block per change, so the same file can appear more than once in a script's output.
+          const at = `file:${index}`
           const [mdMode, setMdMode] = createSignal<MarkdownDiffMode>("render")
           const [mdLayout, setMdLayout] = createSignal<MarkdownDiffLayout>()
           const effectiveMdLayout = createMemo<MarkdownDiffLayout>(
@@ -4738,11 +4740,9 @@ function PatchedFiles(props: { files: ReturnType<typeof parseScriptChanges>; par
                         removedLineNumberBg={theme.diff.lineNumber.background.removed}
                         selectedBg={theme.diff.background.selected}
                         selectedMarker={theme.diff.highlight.selected}
-                        onSelectLines={(lines, anchor) =>
-                          comment.open(file().relativePath, file().relativePath, lines, anchor)
-                        }
+                        onSelectLines={(lines, anchor) => comment.open(at, file().relativePath, lines, anchor)}
                       />
-                      <comment.Box at={file().relativePath} />
+                      <comment.Box at={at} />
                     </box>
                   }
                 >
