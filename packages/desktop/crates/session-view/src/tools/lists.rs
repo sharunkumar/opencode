@@ -1,6 +1,7 @@
 //! Read, List, Glob, Grep, Webfetch, Web Search, Skill, and any other tool: their triggers and,
 //! where they have one, their results.
 
+use opencode_ui::virtual_key::{format_index_key, with_prefixed_key};
 use rune::{El, Span, Tx, col, el, icon, row, text};
 
 use super::{Call, Ctx, Display, Press, Trigger, body, busy, directory, disclosure, file_name, output, still, sub_key, trigger, trigger_inner};
@@ -8,7 +9,7 @@ use crate::TimelineHost;
 use crate::disclosure::Disclosure;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{HOVER_FADE, INSTANT, UI, arrow, readable};
+use crate::style::{HOVER_FADE, UI, arrow, readable};
 
 /// Web Search lists this many links, then "+N more".
 const LINKS: usize = 10;
@@ -24,6 +25,19 @@ pub(crate) fn column_layout<S: TimelineHost, R: Copy + PartialEq + 'static>(
     let max_w = crate::style::content_w().max(0.0);
     let sides = crate::style::sides();
     let pred = move |r: [f32; 4]| map((r[2] - sides).clamp(0.0, max_w));
+    if let Some(held_w) = crate::timeline::held_width() {
+        if !crate::timeline::keep_layout_rect("timeline-area") {
+            match s.timeline_frame() {
+                Some(frame) => {
+                    let _ = crate::timeline::keep_layout_rect(frame);
+                }
+                None => {
+                    let _ = with_prefixed_key("scroll-", session, crate::timeline::keep_layout_rect);
+                }
+            }
+        }
+        return (max_w, Some(pred([0.0, 0.0, held_w, 0.0])));
+    }
     let hit = rune::memo::layout_with("timeline-area", pred).or_else(|| match s.timeline_frame() {
         Some(frame) => rune::memo::layout_with(frame, pred),
         None => opencode_ui::virtual_key::with_prefixed_key("scroll-", session, |key| {
@@ -95,17 +109,21 @@ fn format_read_group_list(p: &Pal, calls: &[Call]) -> (String, Vec<Span>, f32) {
 #[inline(never)]
 fn read_group_row_face(p: &Pal, first_id: &str, title: El, list: String, args: Vec<Span>, flags: [bool; 2]) -> El {
     let [open, long] = flags;
+    let label = long.then(|| {
+        let read = opencode_i18n::t!("ui.tool.read");
+        if list.trim().is_empty() { read.to_owned() } else { format!("{read} {list}") }
+    });
     let words = text(list).key("subtitle").font(if open { UI.lh(20.0) } else { UI }).color(p.text).spans(args);
     let words = if open { words.wrap() } else { words.truncate_fade() };
-    let r = row().key(format!("tool-{first_id}")).min_h(28.0).gap(8.0).hover_group_focus().hover_motion(HOVER_FADE, HOVER_FADE)
+    let r = with_prefixed_key("tool-", first_id, |k| row().key(k)).min_h(28.0).gap(8.0).hover_group_focus().hover_motion(HOVER_FADE, HOVER_FADE)
         .child(row().h(if open { 20.0 } else { 28.0 }).center_y().child(title))
         .child(row().shrink().min_w(0.0).center_y().child(readable(p, words).shrink().min_w(0.0)));
     let r = if open { r.items_start().py(4.0) } else { r.center_y() };
-    if long {
+    if let Some(label) = label {
         // The group's arrow turns to the line's start right to left (`message-part.css:1864`).
         let a = el().key("arrow").w(16.0).h(20.0).center().child(arrow(p, open).mirror_in_rtl());
         r.child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) })
-            .role("button").label_static(opencode_i18n::t!("ui.tool.read")).expanded(open)
+            .role("button").label(label).expanded(open)
             .radius(4.0).cursor(rune::Cursor::Pointer).focus_default(p)
     } else {
         r
@@ -192,7 +210,7 @@ pub fn webfetch<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
 #[inline(never)]
 fn webfetch_link_face(p: &Pal, url: &str) -> El {
     el().key("words").shrink().min_w(0.0).radius(4.0).role("link").label(url.to_owned()).help(url.to_owned())
-        .focus_default(p).hover_group_focus().hover_motion(INSTANT, INSTANT)
+        .focus_default(p).hover_group_focus()
         .child(text(super::plain::one_line(url)).font(UI).color(p.text).truncate_fade())
         .child(el().key("underline").pin(Some(0.0), None, Some(0.0), Some(1.0)).h(1.0).fill(p.text).group_opacity(0.4, 1.0))
 }
@@ -210,7 +228,7 @@ fn search_link_face(p: &Pal, url: &str) -> El {
         .child(text(url.to_owned()).font(UI).color(p.accent).truncate_fade())
         .child(el().key("underline").pin(Some(0.0), None, Some(0.0), Some(1.0)).h(1.0).fill(p.accent).group_opacity(0.0, 1.0));
     row().gap(8.0).center_y().shrink().min_w(0.0).radius(4.0).role("link").label(url.to_owned()).help(url.to_owned())
-        .focus_default(p).hover_group_focus().hover_motion(INSTANT, INSTANT)
+        .focus_default(p).hover_group_focus()
         .child(words)
         .child(icon(&rune_theme_opencode::icons::OUTLINE_SQUARE_ARROW, 16.0).key("out").color(p.accent).group_opacity(0.0, 1.0))
 }
@@ -279,8 +297,10 @@ fn websearch_more_face(p: &Pal, remaining: usize) -> El {
 #[inline(never)]
 fn websearch_links_list(link_els: Vec<El>, more_btn: Option<El>) -> El {
     let mut list = col().key("links").w_full().gap(8.0);
+    let mut key_buf = [0u8; 32];
     for (n, link_el) in link_els.into_iter().enumerate() {
-        list = list.child(row().key(format!("link-{n}")).w_full().child(link_el));
+        let key = format_index_key(b"link-", n, &mut key_buf);
+        list = list.child(row().key(&*key).w_full().child(link_el));
     }
     if let Some(words) = more_btn {
         list = list.child(row().key("more-row").w_full().child(words));
@@ -306,7 +326,7 @@ fn shared_execute_code_action<S: TimelineHost>(s: &S, p: &Pal, session: &str, ca
 
 #[inline(never)]
 fn skill_empty_row(first_id: &str, title: El, code_act: Option<El>) -> El {
-    let r = row().key(format!("tool-{first_id}")).w_full().h(28.0).center_y().child(title.key("title"));
+    let r = with_prefixed_key("tool-", first_id, |k| row().key(k)).w_full().h(28.0).center_y().child(title.key("title"));
     match code_act {
         Some(act) => still(r.justify_between().child(row().key("actions").gap(2.0).center_y().child(act))),
         None => r,
@@ -324,10 +344,10 @@ fn skill_template_parts(count: usize) -> (&'static str, String) {
 #[inline(never)]
 fn skill_group_frame(first_id: &str, item: El, badge: Option<El>, code_act: Option<El>) -> El {
     if badge.is_none() && code_act.is_none() {
-        return item.w_full().key(format!("tool-{first_id}"));
+        return with_prefixed_key("tool-", first_id, |k| item.w_full().key(k));
     }
     let left = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(item).children(badge);
-    let r = row().key(format!("tool-{first_id}")).w_full().min_h(28.0).gap(6.0).center_y().child(left);
+    let r = with_prefixed_key("tool-", first_id, |k| row().key(k)).w_full().min_h(28.0).gap(6.0).center_y().child(left);
     match code_act {
         Some(act) => still(r.justify_between().child(row().key("actions").gap(2.0).center_y().child(act))),
         None => r,

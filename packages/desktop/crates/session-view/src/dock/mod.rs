@@ -6,16 +6,25 @@
 use std::ops::ControlFlow;
 
 use opencode_kit::model::Pending;
-use rune::{Anim, Color, El, KeyEvent, Shadow, SpringPair, TextStyle, Transition, Tx, row, text};
+use rune::{Color, El, KeyEvent, Shadow, SpringPair, TextStyle, Transition, Tx, row, text};
 
 use crate::composer::ComposerHost;
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal};
 
 pub mod knobs;
+mod ops;
 pub mod permission;
 pub mod question;
-pub mod secret;
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[doc(hidden)]
+pub use split_bridge::{
+    DockLoadState, has_deferred, has_request, install_split_hooks, register_host,
+    reset_on_close, set_load_state, take_deferred, take_requests,
+};
 
 pub use question::Dock;
 
@@ -35,6 +44,8 @@ pub enum DockPendingStamp {
 }
 
 /// A host that shows the dock: its open requests and where their replies go.
+/// Hosts that render [`question::face`] and route keys through [`question::key`] should also call
+/// [`question::poll`] each tick so a single-select confirmation beat advances.
 pub trait DockHost: ComposerHost {
     fn dock(&self) -> &Dock;
     fn dock_mut(&mut self) -> &mut Dock;
@@ -77,8 +88,6 @@ pub trait DockHost: ComposerHost {
     /// Sends form `id`'s answer (`Dock::answer`).
     fn dock_submit_form(&mut self, id: &str);
     fn dock_dismiss_form(&mut self, id: &str);
-    /// Saves a write-only environment secret and replies to its waiting `env-secret` form.
-    fn dock_save_secret(&mut self, _req: secret::SaveRequest, _tx: &mut Tx) {}
     /// Whether request `id` still waits.
     fn dock_waiting(&self, id: &str) -> bool;
     /// Whether request `id`'s reply is on its way or taken (Desktop's `isPermissionResponding`,
@@ -112,7 +121,6 @@ pub trait DockHost: ComposerHost {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DockKind {
     Question,
-    Secret,
     Permission,
 }
 
@@ -134,64 +142,87 @@ pub(crate) struct BoundRequest {
 }
 
 impl BoundRequest {
+    #[inline]
     pub(crate) fn capture<S: DockHost>(s: &S, id: &str, session: &str) -> std::rc::Rc<Self> {
-        std::rc::Rc::new(Self {
-            server: s.dock_server().map(str::to_owned),
-            active_session: s.active_session_id().map(str::to_owned),
-            id: id.to_owned(),
-            session: session.to_owned(),
-        })
+        ops::bound_capture(s, id, session)
     }
 
+    #[inline]
     pub(crate) fn matches_context<S: DockHost>(&self, s: &S) -> bool {
-        s.dock_server() == self.server.as_deref()
-            && s.active_session_id().is_some_and(|a| Some(a) == self.active_session.as_deref())
+        ops::bound_matches_context(self, s)
     }
 }
 
 /// The composer's face while a request waits: the question's form, else the permission.
+#[inline]
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
-    let shown = question::face(s, p).or_else(|| secret::face(s, p)).or_else(|| permission::face(s, p));
+    split_bridge::face(s, p)
+}
+
+/// The composer's face while a request waits: the question's form, else the permission.
+#[inline]
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
+    face_impl(s, p)
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+fn face_impl<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
+    let shown = question::face(s, p).or_else(|| permission::face(s, p));
     if shown.is_none() {
         s.dock().clear_rendered();
     }
     shown
 }
 
+/// Handles a key event while the question dock is active; returns `false` when unhandled or while
+/// the split approval-dock chunk is still loading.
+#[inline]
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub fn question_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    split_bridge::question_key(s, ev, tx)
+}
+
+/// Handles a key event while the question dock is active; returns `false` when unhandled.
+#[inline]
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+pub fn question_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    question_key_impl(s, ev, tx)
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+fn question_key_impl<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    question::key(s, ev, tx)
+}
+
 /// Whether the face draws its own surfaces instead of the composer's card: the composer-integrated
 /// question dock (`opencode#66825`) and the permission dock draw their own cards.
+#[inline]
 pub fn bare<S: DockHost>(s: &S) -> bool {
-    question::has_asking(s) || secret::has_asking(s) || permission::has_asked(s)
+    ops::bare(s)
 }
 
 pub use opencode_ui::palette::flat;
 
 /// What stands in the composer's place, by id: the question's form, else a permission.
+#[inline]
 pub fn shown<S: DockHost>(s: &S) -> Option<String> {
-    question::id(s).or_else(|| secret::id(s)).or_else(|| permission::id(s))
+    ops::shown(s)
 }
 
 /// A dock (a question or a permission) opened or closed: the surface springs to its new face,
 /// the timeline pinned above it rides its top edge, and the composer gets the keyboard back.
+#[inline]
 pub fn morph<S: DockHost>(s: &mut S, tx: &mut Tx) {
-    // Requests arrive in a poll: selecting a curve alone leaves that commit unprompted.
-    // Deliberately morph questions too; session-composer-region.tsx snaps that face only.
-    tx.animated();
-    tx.motion_curve(knobs::morph(s.knobs()));
-    tx.follow_edge();
-    if shown(s).is_none() {
-        s.dock().clear_rendered();
-        if s.dock_refocus() {
-            s.composer_edit_mut().focused = true;
-        }
-    } else {
-        // The dock replaces the composer (`session-composer-region.tsx` unmounts the composer while
-        // `blocked()`), so the hidden editor must not retain focus and intercept Escape/Stop.
-        let from_composer = s.composer_edit().focused;
-        s.composer_edit_mut().focused = false;
-        question::focus_on_morph(s, from_composer, tx);
-        secret::focus_on_morph(s, tx);
-    }
+    ops::morph(s, tx);
+}
+
+/// Hands keyboard focus to the currently active dock face (question, else permission), or blurs
+/// when landing on a busy question.
+#[inline]
+pub fn focus<S: DockHost>(s: &mut S, tx: &mut Tx) {
+    ops::focus(s, tx);
 }
 
 /// How the composer's face and the dock's swap inside the one surface: the face that leaves
@@ -233,7 +264,6 @@ pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&s
         .center_y()
         .radius(6.0)
         .fill(fill)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .child(text(label.to_owned()).font(BUTTON).color(fg))
         .children(hint.map(|h| text(h.to_owned()).key("hint").font(BUTTON).color(fg).opacity(0.6)));
     // Disabled, as `button-v2` dims it: 0.4 for Submit and Contrast (`submit.css`), else 0.5.

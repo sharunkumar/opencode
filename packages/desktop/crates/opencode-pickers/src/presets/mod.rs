@@ -2,6 +2,8 @@
 //! `speed.ts`, `preset-store.ts`, `preset-menu.tsx`, `opencode#69456`).
 
 pub mod actions;
+pub mod details;
+mod free;
 pub mod keys;
 pub mod list;
 mod reorder;
@@ -10,10 +12,10 @@ pub mod store;
 pub mod tune;
 pub mod view;
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 
 use opencode_kit::model::{Model, ModelPromotion};
+use opencode_search::case_fold::lower_query;
 use rune::Icon;
 
 /// Presets a number key (`Mod+1..9` in the menu, `Alt+1..9` globally) can reach.
@@ -188,19 +190,9 @@ fn join_words<'a>(words: impl Iterator<Item = &'a str>, cap: usize) -> String {
     out
 }
 
-/// `s.to_lowercase()`, borrowed when `s` is already lowercase ASCII (the common per-keystroke
-/// case); any uppercase or non-ASCII text takes the full Unicode `to_lowercase`.
-fn lowercase_cow(s: &str) -> Cow<'_, str> {
-    if s.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
-        Cow::Borrowed(s)
-    } else {
-        Cow::Owned(s.to_lowercase())
-    }
-}
-
 /// Splits a search query into an offer filter ("free" or any deal), if present, and remaining text.
 pub fn offer_query(query: &str) -> (Option<OfferFilter>, String) {
-    let lowered = lowercase_cow(query.trim());
+    let lowered = lower_query(query.trim());
     let offer_of_word = |w: &str| match w {
         "free" => Some(OfferFilter::Free),
         "deal" | "deals" | "offer" | "offers" | "sale" | "promo" => Some(OfferFilter::Any),
@@ -233,7 +225,7 @@ pub fn speed_query(query: &str) -> (Option<&'static [&'static str]>, String) {
         ("flex", &["flex"]),
         ("standby", &["standby"]),
     ];
-    let lowered = lowercase_cow(query.trim());
+    let lowered = lower_query(query.trim());
     let normalized = collapse_ultra_fast(&lowered);
     let match_word = |item: &str| -> Option<&'static [&'static str]> {
         SPEED_WORDS
@@ -392,11 +384,11 @@ pub fn account_of(provider_id: &str, integration_id: Option<&str>, free: bool) -
 }
 
 /// Console workspace providers are named `"Workspace / Provider"`; return the trailing provider name.
-pub fn provider_display_name(group: &str, integration_id: Option<&str>) -> String {
+pub fn provider_display_name<'a>(group: &'a str, integration_id: Option<&str>) -> &'a str {
     if integration_id == Some("opencode") {
-        group.rsplit(" / ").next().unwrap_or(group).to_owned()
+        group.rsplit(" / ").next().unwrap_or(group)
     } else {
-        group.to_owned()
+        group
     }
 }
 
@@ -405,7 +397,7 @@ pub fn account_name(provider_id: &str, group: &str, integration_id: Option<&str>
     match account_of_str(provider_id, integration_id, free) {
         "console" => opencode_i18n::t!("model.presets.account.console").to_owned(),
         "free" => opencode_i18n::t!("model.presets.account.free").to_owned(),
-        _ => provider_display_name(group, integration_id),
+        _ => provider_display_name(group, integration_id).to_owned(),
     }
 }
 

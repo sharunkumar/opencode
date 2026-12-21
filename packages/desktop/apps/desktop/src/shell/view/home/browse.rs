@@ -1,9 +1,14 @@
 //! The project and session-history browser on desktop (`home/projects/browse-view.tsx`, e85035a36c).
+//!
+//! On split `wasm32` builds, list filtering, virtualization, key handling, and rendering sit behind
+//! `#[rune::split("workspace_tools")]` in `crate::new_worktree::split` while `Browser` state stays eager.
 use super::*;
+use crate::new_worktree::split;
 use crate::{servers::runtime, widgets};
 use opencode_kit::servers::ServerKey;
 use opencode_search::case_fold::LowerQuery;
 use opencode_ui::popover::ViewportWindow;
+use opencode_ui::virtual_key::{format_index_key, with_prefixed_key, with_stack_key_parts};
 use rune::{Key, KeyEvent, TextEdit};
 use rune_kit::TextInput;
 use rustc_hash::FxHashSet;
@@ -84,11 +89,48 @@ fn dismiss(s: &mut App, restore: bool, tx: &mut Tx) {
     }
 }
 
-pub(crate) fn close(s: &mut App, tx: &mut Tx) {
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn begin_unloaded_history(s: &mut App, key: &ServerKey, project: &model::Project, tx: &mut Tx) -> bool {
+    let was_open = !matches!(s.kernel.slots.untracked(&crate::projects::HOME_STATE).browser, Browser::Closed);
+    let (restore_focus, restore_composer) = capture_restore(s, tx);
+    s.composer.focused = false;
+    step(&mut s.kernel.slots.get_mut(&crate::projects::HOME_STATE).browser, Event::Project {
+        server: key.clone(),
+        project: project.clone(),
+        sessions: Vec::new(),
+        restore_focus: restore_focus.clone(),
+        restore_composer,
+    });
+    if !was_open {
+        split::actions::push_pending_overlay(s, OVERLAY_ID, restore_focus);
+    }
+    tx.instant();
+    was_open
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn close_unloaded_silent(s: &mut App) {
+    if !matches!(s.kernel.slots.untracked(&crate::projects::HOME_STATE).browser, Browser::Closed) {
+        step(&mut s.kernel.slots.get_mut(&crate::projects::HOME_STATE).browser, Event::Close);
+    }
+    opencode_kernel::AppOverlays::on_overlay_closed(s, OVERLAY_ID);
+}
+
+pub(crate) fn close_impl(s: &mut App, tx: &mut Tx) {
     dismiss(s, true, tx);
 }
 
-pub(crate) fn open(s: &mut App, tx: &mut Tx) {
+pub(crate) fn close(s: &mut App, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    (split::eager_module().browse_close)(s, tx);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(m) = split::ready_module(s) { (m.browse_close)(s, tx); } else { dismiss(s, true, tx); }
+        split::actions::cancel_pending_browse(s);
+    }
+}
+
+pub(crate) fn open_impl(s: &mut App, tx: &mut Tx) {
     let (restore_focus, restore_composer) = capture_restore(s, tx);
     s.composer.focused = false;
     step(&mut s.kernel.slots.get_mut(&crate::projects::HOME_STATE).browser, Event::Browse {
@@ -100,7 +142,7 @@ pub(crate) fn open(s: &mut App, tx: &mut Tx) {
     tx.focus("browse-query", false);
 }
 
-pub(crate) fn history(s: &mut App, key: &ServerKey, project: &model::Project, tx: &mut Tx) {
+pub(crate) fn history_impl(s: &mut App, key: &ServerKey, project: &model::Project, tx: &mut Tx) {
     let (restore_focus, restore_composer) = capture_restore(s, tx);
     let sessions = runtime::with_server(s, key, |s| {
         let mut rows: Vec<_> = s.sessions.iter().filter(|i| !i.is_archived() && i.parent.is_none() && s.project_for_session(i).is_some_and(|p| p.id == project.id)).collect();
@@ -120,6 +162,18 @@ pub(crate) fn history(s: &mut App, key: &ServerKey, project: &model::Project, tx
     tx.focus("browse-query", false);
 }
 
+pub(crate) fn history(s: &mut App, key: &ServerKey, project: &model::Project, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    (split::eager_module().browse_history)(s, key, project, tx);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = split::ready_module(s) {
+        split::actions::cancel_pending_browse(s);
+        (m.browse_history)(s, key, project, tx);
+    } else {
+        split::actions::request_browse_history(s, key, project, tx);
+    }
+}
+
 #[derive(Clone, Copy)]
 enum BrowseRow<'a> {
     Project { server: &'a ServerKey, project: &'a model::Project },
@@ -136,12 +190,14 @@ enum ActivatedRow {
 }
 
 impl BrowseRow<'_> {
-    fn key(self) -> String {
+    fn with_key<R>(self, f: impl FnOnce(&str) -> R) -> R {
         match self {
-            Self::Project { server, project } => format!("browse-{server}-{}", project.id),
-            Self::Back => "browse-back".into(),
-            Self::NewSession { .. } => "browse-new".into(),
-            Self::Session { id, .. } => format!("browse-{id}"),
+            Self::Project { server, project } => {
+                with_stack_key_parts(&["browse-", server.as_str(), "-", project.id.as_str()], f)
+            }
+            Self::Back => f("browse-back"),
+            Self::NewSession { .. } => f("browse-new"),
+            Self::Session { id, .. } => with_prefixed_key("browse-", id, f),
         }
     }
 
@@ -338,8 +394,8 @@ fn pick_row(s: &App, selected: usize) -> Option<BrowseRow<'_>> {
 
 fn activate_row(s: &mut App, row: ActivatedRow, tx: &mut Tx) {
     match row {
-        ActivatedRow::Project { server, project } => history(s, &server, &project, tx),
-        ActivatedRow::Back => open(s, tx),
+        ActivatedRow::Project { server, project } => history_impl(s, &server, &project, tx),
+        ActivatedRow::Back => open_impl(s, tx),
         ActivatedRow::NewSession { server, directory } => {
             dismiss(s, false, tx);
             runtime::switch(s, &server);
@@ -354,11 +410,36 @@ fn activate_row(s: &mut App, row: ActivatedRow, tx: &mut Tx) {
 }
 
 pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { (split::eager_module().browse_key)(s, ev, tx) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    match split::ready_module(s) {
+        Some(m) if !split::actions::has_pending_browse(s) => (m.browse_key)(s, ev, tx),
+        _ => {
+            if matches!(s.kernel.slots.get(&crate::projects::HOME_STATE).browser, Browser::Closed) {
+                return false;
+            }
+            if s.settings_open() || s.dock_shown() {
+                if split::actions::has_pending_browse(s) {
+                    split::actions::sync_overlay_escape(s, OVERLAY_ID);
+                }
+                return false;
+            }
+            if ev.key == Key::Escape {
+                close(s, tx);
+                return true;
+            }
+            split::actions::browse_pending_key(ev, tx)
+        }
+    }
+}
+
+pub(crate) fn key_impl(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(selected) = selected_index(s) else {
         return false;
     };
     if ev.key == Key::Escape {
-        close(s, tx);
+        close_impl(s, tx);
         return true;
     }
     let step_dir = match ev.key {
@@ -369,14 +450,16 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => None,
     };
     if let Some(forward) = step_dir {
-        let target = step_row(s, selected, forward).map(|(next, row)| (next, row.key()));
-        if let Some((next, row_key)) = target {
+        let next = step_row(s, selected, forward).map(|(next, row)| {
+            tx.instant();
+            row.with_key(|k| tx.scroll_into_view_in(SCROLL_KEY, k));
+            next
+        });
+        if let Some(next) = next {
             match &mut s.kernel.slots.get_mut(&crate::projects::HOME_STATE).browser {
                 Browser::Projects { selected, .. } | Browser::History { selected, .. } => *selected = next,
                 Browser::Closed => {}
             }
-            tx.instant();
-            tx.scroll_into_view_in(SCROLL_KEY, row_key);
         }
         return true;
     }
@@ -390,7 +473,7 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
-fn option(p: &Pal, key: String, label: &str, active: bool) -> El {
+fn option(p: &Pal, key: &str, label: &str, active: bool) -> El {
     let mut r = row()
         .key(key)
         .role("option")
@@ -409,14 +492,14 @@ fn option(p: &Pal, key: String, label: &str, active: bool) -> El {
     r
 }
 
-fn row_el(p: &Pal, item: BrowseRow<'_>, key: String, active: bool) -> El {
+fn row_el(p: &Pal, item: BrowseRow<'_>, key: &str, active: bool) -> El {
     match item {
         BrowseRow::Project { server, project } => {
             let (server, owned_project) = (server.clone(), project.clone());
             option(p, key, &project.name, active)
-                .on_press(move |s: &mut App, tx: &mut Tx| history(s, &server, &owned_project, tx))
+                .on_press(move |s: &mut App, tx: &mut Tx| history_impl(s, &server, &owned_project, tx))
         }
-        BrowseRow::Back => option(p, key, t!("project.browse.back"), active).on_press(open),
+        BrowseRow::Back => option(p, key, t!("project.browse.back"), active).on_press(open_impl),
         BrowseRow::NewSession { server, directory } => {
             let (server, directory) = (server.clone(), directory.to_owned());
             option(p, key, t!("project.browse.newSession"), active).on_press(move |s: &mut App, tx: &mut Tx| {
@@ -437,7 +520,22 @@ fn row_el(p: &Pal, item: BrowseRow<'_>, key: String, active: bool) -> El {
 }
 
 pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
-    let kit = &crate::palette::kit(p);
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { (split::eager_module().browse_view)(s, p, cx) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    match split::lazy::ready_tracked(s) {
+        Some(m) if !split::actions::has_pending_browse(s) => (m.browse_view)(s, p, cx),
+        _ => {
+            if matches!(s.kernel.slots.get(&crate::projects::HOME_STATE).browser, Browser::Closed) {
+                Vec::new()
+            } else {
+                split::actions::pending_browse_view(s, p, cx)
+            }
+        }
+    }
+}
+
+pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let home = s.kernel.slots.get(&crate::projects::HOME_STATE);
     let (edit, hint, selected) = match &home.browser {
         Browser::Closed => return vec![],
@@ -446,6 +544,7 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
             (search, t!("home.sessions.search.placeholder.scoped", scope = &project.name), *selected)
         }
     };
+    let kit = &crate::palette::kit(p);
     let collected = collect_items(s);
     let win = widgets::dialog_window(cx, s.effective_zoom());
     let max_vp_h = (widgets::DialogSize::Normal.max_height(win[1], true) - CARD_CHROME_H).max(0.0);
@@ -461,8 +560,9 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let flush_skipped = |list: El, skipped: &mut Option<(usize, usize)>| -> El {
         let Some((first, count)) = skipped.take() else { return list };
         let spacer_h = count as f32 * ROW_H + count.saturating_sub(1) as f32 * ROW_GAP;
+        let mut key_buf = [0u8; 32];
         list.child(
-            el().key(format!("browse-gap-{first}"))
+            el().key(format_index_key(b"browse-gap-", first, &mut key_buf))
                 .w_full()
                 .h(spacer_h)
                 .transition(rune::Transition::none()),
@@ -475,18 +575,21 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         match item {
             BrowseItem::Header(label) => {
                 list = flush_skipped(list, &mut skipped);
-                list = list.child(text(label).key(format!("browse-header-{item_idx}")).font(UI_SMALL).color(p.muted));
+                let mut key_buf = [0u8; 32];
+                list = list.child(text(label).key(format_index_key(b"browse-header-", item_idx, &mut key_buf)).font(UI_SMALL).color(p.muted));
                 y += HEADER_H;
             }
             BrowseItem::Row(row_item) => {
                 let is_active = active_index == Some(row_idx);
                 if is_active || window.is_none_or(|w| w.contains(y, ROW_H)) {
                     list = flush_skipped(list, &mut skipped);
-                    let row_key = row_item.key();
-                    if is_active {
-                        active_key = Some(row_key.clone());
-                    }
-                    list = list.child(row_el(p, row_item, row_key, is_active));
+                    let row_node = row_item.with_key(|row_key| {
+                        if is_active {
+                            active_key = Some(row_key.to_owned());
+                        }
+                        row_el(p, row_item, row_key, is_active)
+                    });
+                    list = list.child(row_node);
                 } else if let Some((_, count)) = &mut skipped {
                     *count += 1;
                 } else {
@@ -512,7 +615,7 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
             Browser::Projects { selected, .. } | Browser::History { selected, .. } => *selected = 0,
             Browser::Closed => {}
         })
-        .on_key(key)
+        .on_key(key_impl)
         .build(kit)
         .key("browse-query");
     let mut viewport = col().w_full().min_h(0.0).shrink().clip_soft(0.0);
@@ -522,7 +625,7 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     }
     let scroll = session_view::scroller::scroller(SCROLL_KEY).build::<App>(p, viewport, list.label(hint));
     let card = widgets::dialog_card(p, widgets::DialogKind::Form).label_static(t!("project.browse.title")).padding(16.0).gap(10.0)
-        .modal_tx(true, close)
+        .modal_tx(true, close_impl)
         .child(text(t!("project.browse.title")).font(UI_MED).color(p.text)).child(field).child(scroll);
     widgets::sized_modal("browse-projects", p, widgets::DialogSize::Normal, widgets::Fit::Anchored, win, card)
 }
