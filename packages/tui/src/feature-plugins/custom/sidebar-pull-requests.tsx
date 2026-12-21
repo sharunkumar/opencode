@@ -240,7 +240,7 @@ export function SidebarPullRequests(props: { context: Plugin.Context; sessionID:
   const theme = props.context.theme
   const themes = useThemes()
   const dialog = useDialog()
-  const [filters, setFilters] = createSignal<ReadonlySet<PullRequestStatus>>(new Set(STATUS_ORDER))
+  const [statusFilter, setStatusFilter] = createSignal<PullRequestStatus>("open")
   const [hoveredTab, setHoveredTab] = createSignal<PullRequestStatus>()
   const directory = createMemo(() => {
     const session = props.context.data.session.get(props.sessionID)
@@ -252,22 +252,11 @@ export function SidebarPullRequests(props: { context: Plugin.Context; sessionID:
     props.store.refreshSession(props.sessionID, directory())
   })
 
-  const toggleStatus = (status: PullRequestStatus) => {
-    setFilters((previous) => {
-      const next = new Set(previous)
-      if (next.has(status)) next.delete(status)
-      else next.add(status)
-      return next
-    })
-  }
-
   const urls = createMemo(() => props.store.urlsFor(props.sessionID))
   const visibleUrls = createMemo(() =>
     urls().filter((url) => {
-      const selected = filters()
-      if (selected.size === 0) return false
       const status = props.store.summary(url)?.status
-      return status === undefined || selected.has(status)
+      return status === undefined || status === statusFilter()
     }),
   )
 
@@ -277,7 +266,7 @@ export function SidebarPullRequests(props: { context: Plugin.Context; sessionID:
         <box flexDirection="row" gap={0}>
           <For each={STATUS_ORDER}>
             {(status) => {
-              const active = () => filters().has(status)
+              const active = () => statusFilter() === status
               const hovered = () => hoveredTab() === status
               const badge = PR_STATUS_STYLE[status]
               return (
@@ -290,14 +279,16 @@ export function SidebarPullRequests(props: { context: Plugin.Context; sessionID:
                   onMouseOut={() => setHoveredTab((current) => (current === status ? undefined : current))}
                   onMouseUp={(event) => {
                     event.stopPropagation()
-                    toggleStatus(status)
+                    setStatusFilter(status)
                   }}
                 >
                   <text
-                    fg={active() ? badge[themes.mode()] : hovered() ? theme.text.base : theme.text.muted}
+                    wrapMode="none"
                     attributes={active() ? TextAttributes.BOLD : undefined}
+                    fg={active() || hovered() ? theme.text.base : theme.text.muted}
                   >
-                    {badge.icon}
+                    <span style={{ fg: active() ? badge[themes.mode()] : theme.text.muted }}>{badge.icon}</span>{" "}
+                    {badge.label}
                   </text>
                 </box>
               )

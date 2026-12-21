@@ -183,7 +183,7 @@ The plugins `custom.context` and `custom.sidebar.context` (TUI) list the instruc
 
 ## Pull Request Sidebar
 
-The plugins `custom.pull-requests` and `custom.sidebar.pull-requests` (TUI) track pull requests linked in a session as `owner/repo#n` (with per-session add/remove support via `opencode.pull_requests` or the UI) and look up their status via `gh`. Status icon tabs (multi-select) filter by open, draft, merged, and closed. Click an entry to open a PR preview modal showing its description, unresolved review threads, file diffs, and an on-demand CI checks view (`c`). The plugin option `hosts` adds enterprise hosts.
+The plugins `custom.pull-requests` and `custom.sidebar.pull-requests` (TUI) track pull requests linked in a session as `owner/repo#n` (with per-session add/remove support via `opencode.pull_requests` or the UI) and look up their status via `gh`. Status tabs (icon and label, single-select) filter by open, draft, merged, and closed. Click an entry to open a PR preview modal showing its description, unresolved review threads, file diffs, and an on-demand CI checks view (`c`). The plugin option `hosts` adds enterprise hosts.
 
 ## Cancel Tool
 
