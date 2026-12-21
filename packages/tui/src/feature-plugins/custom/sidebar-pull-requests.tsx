@@ -1,10 +1,14 @@
+import { TextAttributes } from "@opentui/core"
 import { Plugin } from "@opencode/plugin/tui"
 import { CustomPullRequests } from "@opencode/schema/custom-pull-requests"
-import { batch, createEffect, createMemo, For, Show } from "solid-js"
+import { batch, createEffect, createMemo, createSignal, For, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { useThemes } from "../../context/theme"
 import { useDialog } from "../../ui/dialog"
 import { DialogPullRequest, PR_STATUS_STYLE, type PullRequestDialogStore } from "./dialog-pull-request"
+
+const STATUS_ORDER = ["open", "draft", "merged", "closed"] as const
+type PullRequestStatus = (typeof STATUS_ORDER)[number]
 
 type StoreState = {
   epoch: number
@@ -233,10 +237,11 @@ function createPullRequestStore(context: Plugin.Context): PullRequestStore {
 }
 
 export function SidebarPullRequests(props: { context: Plugin.Context; sessionID: string; store: PullRequestStore }) {
-  const [view, updateView] = props.context.storage.store("view", { initial: { open: true } })
   const theme = props.context.theme
   const themes = useThemes()
   const dialog = useDialog()
+  const [filters, setFilters] = createSignal<ReadonlySet<PullRequestStatus>>(new Set(STATUS_ORDER))
+  const [hoveredTab, setHoveredTab] = createSignal<PullRequestStatus>()
   const directory = createMemo(() => {
     const session = props.context.data.session.get(props.sessionID)
     return (session?.location ?? props.context.location)?.directory
@@ -247,70 +252,95 @@ export function SidebarPullRequests(props: { context: Plugin.Context; sessionID:
     props.store.refreshSession(props.sessionID, directory())
   })
 
+  const toggleStatus = (status: PullRequestStatus) => {
+    setFilters((previous) => {
+      const next = new Set(previous)
+      if (next.has(status)) next.delete(status)
+      else next.add(status)
+      return next
+    })
+  }
+
   const urls = createMemo(() => props.store.urlsFor(props.sessionID))
+  const visibleUrls = createMemo(() =>
+    urls().filter((url) => {
+      const selected = filters()
+      if (selected.size === 0) return false
+      const status = props.store.summary(url)?.status
+      return status === undefined || selected.has(status)
+    }),
+  )
 
   return (
     <Show when={urls().length > 0}>
       <box>
-        <box
-          flexDirection="row"
-          gap={1}
-          onMouseDown={() => {
-            if (urls().length <= 2) return
-            void updateView((draft) => {
-              draft.open = !draft.open
-            }).catch((error) => console.error("Failed to persist pull requests sidebar state", error))
-          }}
-        >
-          <Show when={urls().length > 2}>
-            <text fg={theme.text.base}>{view.open ? "▼" : "▶"}</text>
-          </Show>
-          <text fg={theme.text.base}>
-            <b>Pull Requests</b>
-            <Show when={urls().length > 2 && !view.open}>
-              <span style={{ fg: theme.text.muted }}> ({urls().length})</span>
-            </Show>
-          </text>
-        </box>
-        <Show when={urls().length <= 2 || view.open}>
-          <For each={urls()}>
-            {(url) => {
-              const item = () => props.store.summary(url)
-              const badge = () => {
-                const status = item()?.status
-                return status ? PR_STATUS_STYLE[status] : undefined
-              }
+        <box flexDirection="row" gap={0}>
+          <For each={STATUS_ORDER}>
+            {(status) => {
+              const active = () => filters().has(status)
+              const hovered = () => hoveredTab() === status
+              const badge = PR_STATUS_STYLE[status]
               return (
                 <box
-                  flexDirection="row"
-                  gap={1}
-                  minWidth={0}
-                  onMouseOver={() => props.store.prefetch(url, directory())}
+                  id={`pull-request-status-${status}`}
+                  paddingLeft={1}
+                  paddingRight={1}
+                  backgroundColor={active() || hovered() ? theme.background.raised.high : undefined}
+                  onMouseOver={() => setHoveredTab(status)}
+                  onMouseOut={() => setHoveredTab((current) => (current === status ? undefined : current))}
                   onMouseUp={(event) => {
                     event.stopPropagation()
-                    const label = item()?.label ?? url
-                    dialog.replace(() => (
-                      <DialogPullRequest
-                        store={props.store}
-                        sessionID={props.sessionID}
-                        url={url}
-                        label={label}
-                        directory={directory()}
-                      />
-                    ))
+                    toggleStatus(status)
                   }}
                 >
-                  <text flexShrink={0} fg={badge() ? badge()![themes.mode()] : theme.text.muted}>
-                    {badge()?.icon ?? "•"}
-                  </text>
-                  <text fg={theme.text.muted} wrapMode="none" truncate>
-                    {item()?.label ?? url}
+                  <text
+                    fg={active() ? badge[themes.mode()] : hovered() ? theme.text.base : theme.text.muted}
+                    attributes={active() ? TextAttributes.BOLD : undefined}
+                  >
+                    {badge.icon}
                   </text>
                 </box>
               )
             }}
           </For>
-        </Show>
+        </box>
+        <For each={visibleUrls()}>
+          {(url) => {
+            const item = () => props.store.summary(url)
+            const badge = () => {
+              const status = item()?.status
+              return status ? PR_STATUS_STYLE[status] : undefined
+            }
+            return (
+              <box
+                flexDirection="row"
+                gap={1}
+                minWidth={0}
+                onMouseOver={() => props.store.prefetch(url, directory())}
+                onMouseUp={(event) => {
+                  event.stopPropagation()
+                  const label = item()?.label ?? url
+                  dialog.replace(() => (
+                    <DialogPullRequest
+                      store={props.store}
+                      sessionID={props.sessionID}
+                      url={url}
+                      label={label}
+                      directory={directory()}
+                    />
+                  ))
+                }}
+              >
+                <text flexShrink={0} fg={badge() ? badge()![themes.mode()] : theme.text.muted}>
+                  {badge()?.icon ?? "•"}
+                </text>
+                <text fg={theme.text.muted} wrapMode="none" truncate>
+                  {item()?.label ?? url}
+                </text>
+              </box>
+            )
+          }}
+        </For>
       </box>
     </Show>
   )
