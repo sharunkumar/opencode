@@ -7,8 +7,18 @@ import { useThemes } from "../../context/theme"
 import { useDialog } from "../../ui/dialog"
 import { DialogPullRequest, PR_STATUS_STYLE, type PullRequestDialogStore } from "./dialog-pull-request"
 
-const STATUS_ORDER = ["open", "draft", "merged", "closed"] as const
-type PullRequestStatus = (typeof STATUS_ORDER)[number]
+type PullRequestStatus = keyof typeof PR_STATUS_STYLE
+type StatusTab = "active" | "done"
+
+const STATUS_TABS: ReadonlyArray<{
+  readonly id: StatusTab
+  readonly label: string
+  readonly statuses: readonly PullRequestStatus[]
+  readonly style: (typeof PR_STATUS_STYLE)[PullRequestStatus]
+}> = [
+  { id: "active", label: "Active", statuses: ["open", "draft"], style: PR_STATUS_STYLE.open },
+  { id: "done", label: "Done", statuses: ["merged", "closed"], style: PR_STATUS_STYLE.merged },
+]
 
 type StoreState = {
   epoch: number
@@ -240,8 +250,8 @@ export function SidebarPullRequests(props: { context: Plugin.Context; sessionID:
   const theme = props.context.theme
   const themes = useThemes()
   const dialog = useDialog()
-  const [statusFilter, setStatusFilter] = createSignal<PullRequestStatus>("open")
-  const [hoveredTab, setHoveredTab] = createSignal<PullRequestStatus>()
+  const [activeTab, setActiveTab] = createSignal<StatusTab>("active")
+  const [hoveredTab, setHoveredTab] = createSignal<StatusTab>()
   const directory = createMemo(() => {
     const session = props.context.data.session.get(props.sessionID)
     return (session?.location ?? props.context.location)?.directory
@@ -253,33 +263,33 @@ export function SidebarPullRequests(props: { context: Plugin.Context; sessionID:
   })
 
   const urls = createMemo(() => props.store.urlsFor(props.sessionID))
-  const visibleUrls = createMemo(() =>
-    urls().filter((url) => {
+  const visibleUrls = createMemo(() => {
+    const tab = STATUS_TABS.find((item) => item.id === activeTab())!
+    return urls().filter((url) => {
       const status = props.store.summary(url)?.status
-      return status === undefined || status === statusFilter()
-    }),
-  )
+      return status === undefined || tab.statuses.includes(status)
+    })
+  })
 
   return (
     <Show when={urls().length > 0}>
       <box>
         <box flexDirection="row" gap={0}>
-          <For each={STATUS_ORDER}>
-            {(status) => {
-              const active = () => statusFilter() === status
-              const hovered = () => hoveredTab() === status
-              const badge = PR_STATUS_STYLE[status]
+          <For each={STATUS_TABS}>
+            {(tab) => {
+              const active = () => activeTab() === tab.id
+              const hovered = () => hoveredTab() === tab.id
               return (
                 <box
-                  id={`pull-request-status-${status}`}
+                  id={`pull-request-tab-${tab.id}`}
                   paddingLeft={1}
                   paddingRight={1}
                   backgroundColor={active() || hovered() ? theme.background.raised.high : undefined}
-                  onMouseOver={() => setHoveredTab(status)}
-                  onMouseOut={() => setHoveredTab((current) => (current === status ? undefined : current))}
+                  onMouseOver={() => setHoveredTab(tab.id)}
+                  onMouseOut={() => setHoveredTab((current) => (current === tab.id ? undefined : current))}
                   onMouseUp={(event) => {
                     event.stopPropagation()
-                    setStatusFilter(status)
+                    setActiveTab(tab.id)
                   }}
                 >
                   <text
@@ -287,8 +297,8 @@ export function SidebarPullRequests(props: { context: Plugin.Context; sessionID:
                     attributes={active() ? TextAttributes.BOLD : undefined}
                     fg={active() || hovered() ? theme.text.base : theme.text.muted}
                   >
-                    <span style={{ fg: active() ? badge[themes.mode()] : theme.text.muted }}>{badge.icon}</span>{" "}
-                    {badge.label}
+                    <span style={{ fg: active() ? tab.style[themes.mode()] : theme.text.muted }}>{tab.style.icon}</span>{" "}
+                    {tab.label}
                   </text>
                 </box>
               )
