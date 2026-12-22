@@ -89,9 +89,9 @@ describe("custom session tabs model", () => {
         { id: "grandchild", parentID: "early", created: 2 },
       ]),
     ).toEqual([
-      { sessionID: "early", prefix: "├─ " },
-      { sessionID: "grandchild", prefix: "│  └─ " },
-      { sessionID: "late", prefix: "└─ " },
+      { sessionID: "early", prefix: "├ " },
+      { sessionID: "grandchild", prefix: "│ └ " },
+      { sessionID: "late", prefix: "└ " },
     ])
   })
 })

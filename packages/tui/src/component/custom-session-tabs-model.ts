@@ -26,7 +26,7 @@ export function openSessionDescendants<T extends { id: string; parentID?: string
   return sessions.filter((session) => session.id === rootID || keep.has(session.id))
 }
 
-/** Descendants of a tab's root session in creation order, with tree-guide prefixes such as "│  └─ ". */
+/** Descendants of a tab's root session in creation order, with tree-guide prefixes such as "│ └ ". */
 export function sessionTabChildren(
   rootID: string,
   sessions: readonly { id: string; parentID?: string; created: number }[],
@@ -39,8 +39,8 @@ export function sessionTabChildren(
     (byParent.get(parentID) ?? []).flatMap((child, index, siblings) => {
       const last = index === siblings.length - 1
       return [
-        { sessionID: child.id, prefix: indent + (last ? "└─ " : "├─ ") },
-        ...walk(child.id, indent + (last ? "   " : "│  ")),
+        { sessionID: child.id, prefix: indent + (last ? "└ " : "├ ") },
+        ...walk(child.id, indent + (last ? "  " : "│ ")),
       ]
     })
   return walk(rootID, "")

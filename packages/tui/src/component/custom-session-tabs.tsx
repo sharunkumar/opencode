@@ -903,7 +903,9 @@ export function CustomVerticalSessionTabs(
                 width="100%"
                 height={1}
                 flexDirection="row"
-                paddingLeft={childBgJob() ? 1 : 3}
+                justifyContent="space-between"
+                gap={1}
+                paddingLeft={0}
                 paddingRight={1}
                 backgroundColor={viewing() ? actionHovered() : background()}
                 onMouseUp={(event) => {
@@ -911,21 +913,26 @@ export function CustomVerticalSessionTabs(
                   tabs.selectChild?.(child.sessionID)
                 }}
               >
-                <Show when={childBgJob()}>
-                  {(kind) => (
-                    <text fg={viewing() ? theme.text.base : theme.text.muted} selectable={false}>
-                      {BG_JOB_ICONS[kind()] + " "}
-                    </text>
-                  )}
-                </Show>
                 <text
                   fg={viewing() ? theme.text.base : theme.text.muted}
                   wrapMode="none"
                   selectable={false}
+                  flexShrink={1}
                   attributes={viewing() ? TextAttributes.BOLD : undefined}
                 >
-                  {Locale.truncateWidth(child.prefix + childTitle(), Math.max(4, width() - 4))}
+                  {Locale.truncateWidth(child.prefix + childTitle(), Math.max(4, width() - 4 - (childBgJob() ? 2 : 0)))}
                 </text>
+                <Show when={childBgJob()}>
+                  {(kind) => (
+                    <text
+                      flexShrink={0}
+                      fg={viewing() ? theme.text.base : theme.text.muted}
+                      selectable={false}
+                    >
+                      {BG_JOB_ICONS[kind()]}
+                    </text>
+                  )}
+                </Show>
               </box>
             )
           }}
