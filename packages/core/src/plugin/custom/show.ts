@@ -20,6 +20,17 @@ const MAX_SVG_BYTES = 5 * 1024 * 1024
 const MAX_GROUP_DEPTH = 6
 
 const Layout = Schema.Literals(["row", "column"])
+const StackDirection = Schema.Literals(["horizontal", "vertical"])
+const Stack = Schema.Union([Schema.Boolean, StackDirection])
+
+type StackInput = boolean | "horizontal" | "vertical"
+type StackValue = "horizontal" | "vertical"
+
+function resolveStack(value: StackInput | undefined): StackValue | undefined {
+  if (value === true) return "horizontal"
+  if (value === "horizontal" || value === "vertical") return value
+  return undefined
+}
 
 const Input = (what: string) =>
   Schema.Struct({
@@ -59,8 +70,12 @@ type GroupItemInput =
       readonly kind: "group"
       readonly title?: string
       readonly layout?: "row" | "column"
+      readonly stack?: StackInput
       readonly items: ReadonlyArray<GroupItemInput>
     }
+
+const stackDescription =
+  'View this group\'s images together on a single fullscreen gallery slide instead of one by one. Pass true or "horizontal" to stack side by side (default), or "vertical" to stack top to bottom. For a gallery of before/after pairs, set stack on each pair subgroup.'
 
 const GroupItem: Schema.Codec<GroupItemInput> = Schema.suspend(() =>
   Schema.Union([
@@ -74,7 +89,10 @@ const GroupItem: Schema.Codec<GroupItemInput> = Schema.suspend(() =>
       }),
       layout: Schema.optionalKey(Layout).annotate({
         description:
-          'How items are arranged ("row" or "column"). Defaults to "column" when any item is a nested group, otherwise "row".',
+          'How items are arranged ("row" or "column"). Defaults to "column" when any item is a nested group or stack is "vertical", otherwise "row".',
+      }),
+      stack: Schema.optionalKey(Stack).annotate({
+        description: stackDescription,
       }),
       items: Schema.Array(GroupItem)
         .pipe(Schema.check(Schema.isMinLength(1)))
@@ -89,7 +107,10 @@ const GroupInput = Schema.Struct({
   title: Schema.optionalKey(Schema.String).annotate({ description: "Optional heading shown above the group." }),
   layout: Schema.optionalKey(Layout).annotate({
     description:
-      'How items are arranged ("row" or "column"). Defaults to "column" when any item is a nested group, otherwise "row".',
+      'How items are arranged ("row" or "column"). Defaults to "column" when any item is a nested group or stack is "vertical", otherwise "row".',
+  }),
+  stack: Schema.optionalKey(Stack).annotate({
+    description: stackDescription,
   }),
   items: Schema.Array(GroupItem)
     .pipe(Schema.check(Schema.isMinLength(1)))
@@ -130,7 +151,7 @@ const svgDescription = [
 const groupDescription = [
   "Show a structured group of images, videos, SVGs, and nested subgroups to the user without spending model context on their bytes.",
   "Use this for side-by-side comparisons (for example a column of titled before/after rows) or organized multi-item galleries.",
-  'Each group can set an optional `title` and `layout` ("row" or "column"); layout defaults to "column" when a group contains nested groups and "row" otherwise.',
+  'Each group can set an optional `title`, `layout` ("row" or "column"; defaults to "column" when a group contains nested groups or `stack: "vertical"`, otherwise "row"), and `stack` (`true` / `"horizontal"` or `"vertical"`) to view its images together in one fullscreen gallery slide.',
 ].join(" ")
 
 const kinds = {
@@ -293,11 +314,15 @@ type ResolvedMedia = {
 type ResolvedGroup = {
   readonly title?: string
   readonly layout: "row" | "column"
+  readonly stack?: StackValue
   readonly items: ReadonlyArray<
     | { readonly kind: "media"; readonly media: ResolvedMedia }
     | { readonly kind: "group"; readonly group: ResolvedGroup }
   >
 }
+
+const hasNonImage = (node: ResolvedGroup["items"][number]): boolean =>
+  node.kind === "media" ? node.media.kind !== "image" : node.group.items.some(hasNonImage)
 
 const resolveFileMedia = (
   kind: Kind,
@@ -426,6 +451,7 @@ const resolveGroup = (
   input: {
     readonly title?: string
     readonly layout?: "row" | "column"
+    readonly stack?: StackInput
     readonly items: ReadonlyArray<GroupItemInput>
   },
   context: Context,
@@ -434,6 +460,7 @@ const resolveGroup = (
   Effect.gen(function* () {
     if (depth > MAX_GROUP_DEPTH)
       return yield* new ToolFailure({ message: `show.group nesting exceeds maximum depth of ${MAX_GROUP_DEPTH}` })
+    const stack = resolveStack(input.stack)
     const resolved = yield* Effect.forEach(
       input.items,
       (
@@ -472,12 +499,16 @@ const resolveGroup = (
       },
       { concurrency: 4 },
     )
+    if (stack && resolved.some((entry) => hasNonImage(entry.node)))
+      return yield* new ToolFailure({ message: "show.group `stack` only supports images and SVGs" })
     const title = input.title?.trim() || undefined
-    const layout = input.layout ?? (input.items.some((item) => item.kind === "group") ? "column" : "row")
+    const layout =
+      input.layout ?? (stack === "vertical" || input.items.some((item) => item.kind === "group") ? "column" : "row")
     return {
       group: {
         ...(title ? { title } : {}),
         layout,
+        ...(stack ? { stack } : {}),
         items: resolved.map((entry) => entry.node),
       },
       count: resolved.reduce((total, entry) => total + entry.count, 0),
@@ -490,6 +521,7 @@ const showGroup =
     input: {
       readonly title?: string
       readonly layout?: "row" | "column"
+      readonly stack?: StackInput
       readonly items: ReadonlyArray<GroupItemInput>
     },
     context: Context,

@@ -63,6 +63,7 @@ const KEYS = [
       ["drag", "Pan a zoomed picture"],
       ["i", "Details"],
       ["c", "Copy path"],
+      ["s", "Flip stack"],
       ["?", "Keys"],
     ],
   },
@@ -81,11 +82,12 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
   // The name opens a menu to copy the file's path, and to open its folder when the file is on this machine.
   const localServer = useTuiTerminalEnvironment().localServer === true
   const fileActions = usePathActions({
-    title: () => mediaName(current()),
-    path: () => mediaPath(current()),
+    title: () => slideTitle(current()),
+    path: () => slidePath(current()),
     folder: () => {
-      const file = mediaPath(current())
-      return file && (current().path || localServer) ? path.dirname(file) : undefined
+      const item = current().stack?.items[0] ?? current()
+      const file = mediaPath(item)
+      return file && (item.path || localServer) ? path.dirname(file) : undefined
     },
   })
   const nameClick = createMediaClick(fileActions.onMouseUp)
@@ -99,6 +101,12 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
   const [error, setError] = createSignal<string[]>()
   const [view, setView] = createSignal<ZoomView>()
   const [stage, setStage] = createSignal<Size>({ width: 0, height: 0 })
+  const [stackDirectionOverride, setStackDirectionOverride] = createSignal<"horizontal" | "vertical">()
+  const [stackImages, setStackImages] = createSignal<Record<number, Size>>({})
+  const [stackPaneStages, setStackPaneStages] = createSignal<
+    Record<number, { x: number; y: number; width: number; height: number }>
+  >({})
+  const [stackErrors, setStackErrors] = createSignal<Record<number, string>>({})
   const [muted, setMuted] = createSignal(props.request.muted ?? false)
   const [volume, setVolume] = createSignal(props.request.volume ?? 1)
   const [loop, setLoop] = createSignal(props.request.loop ?? false)
@@ -116,13 +124,57 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
   const scrollKeys = (rows: number) => setKeyScroll(Math.max(0, Math.min(keyOverflow(), keyOffset() + rows)))
 
   const current = () => items[index()]!
+  const stack = () => current().stack
+  const stackDirection = () => stackDirectionOverride() ?? stack()?.direction ?? "horizontal"
   const breadcrumb = () => current().breadcrumb ?? []
-  const failure = createMemo(() => error() ?? unsupported(current()))
-  const playable = () => current().kind === "video" && !failure()
+  const failure = createMemo(() => (stack() ? undefined : (error() ?? unsupported(current()))))
+  const playable = () => !stack() && current().kind === "video" && !failure()
   const video = () => (playable() ? transport().player() : undefined)
   const metadata = () => transport().metadata()
   const facts = () => metadata() ?? image()
+  const fallbackPaneSize = (count: number, direction: "horizontal" | "vertical"): Size => {
+    const area = stage()
+    if (count < 1 || area.width < 1 || area.height < 1) return { width: 0, height: 0 }
+    const innerWidth = Math.max(1, area.width - 4)
+    if (direction === "horizontal") {
+      return {
+        width: Math.max(1, Math.floor((innerWidth - (count - 1) * 2) / count)),
+        height: Math.max(1, area.height - 1),
+      }
+    }
+    return {
+      width: innerWidth,
+      height: Math.max(1, Math.floor((area.height - (count - 1)) / count) - 1),
+    }
+  }
+  // Use a uniform pane size across panes so odd terminal widths (e.g. 59 vs 60 cols) keep identical zoom crops.
+  const uniformPaneStage = createMemo(() => {
+    const active = stack()
+    if (!active) return undefined
+    const recorded = Object.values(stackPaneStages()).filter((box) => box.width > 0 && box.height > 0)
+    if (recorded.length === 0) return fallbackPaneSize(active.items.length, stackDirection())
+    return {
+      width: Math.min(...recorded.map((box) => box.width)),
+      height: Math.min(...recorded.map((box) => box.height)),
+    }
+  })
+  const paneGeometry = (paneIndex: number) => {
+    const source = stackImages()[paneIndex]
+    const paneStage = uniformPaneStage()
+    if (!source?.width || !source.height || !paneStage || paneStage.width < 1 || paneStage.height < 1) return undefined
+    return { source, stage: paneStage, cellAspect: media.cellAspect() }
+  }
+  const primaryStackPane = createMemo(() => {
+    const active = stack()
+    if (!active) return undefined
+    for (let i = 0; i < active.items.length; i++) {
+      const value = paneGeometry(i)
+      if (value) return { index: i, geometry: value }
+    }
+    return undefined
+  })
   const geometry = createMemo(() => {
+    if (stack()) return primaryStackPane()?.geometry
     const source = facts()
     if (!source?.width || !source.height || stage().width < 1 || stage().height < 1) return undefined
     return { source, stage: stage(), cellAspect: media.cellAspect() }
@@ -131,6 +183,19 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
     const value = geometry()
     return value && layoutView(value, view() ?? initialView(value.source))
   })
+  const paneLayout = (paneIndex: number) => {
+    const value = paneGeometry(paneIndex)
+    if (!value) return undefined
+    const primary = primaryStackPane()
+    const currentLayout = layout()
+    if (!primary || !currentLayout) return layoutView(value, initialView(value.source))
+    const base = currentLayout.view
+    return layoutView(value, {
+      zoom: base.zoom,
+      x: (base.x / primary.geometry.source.width) * value.source.width,
+      y: (base.y / primary.geometry.source.height) * value.source.height,
+    })
+  }
   const zoomed = () => (layout()?.view.zoom ?? 1) > 1
   const percent = () => `${Math.round(layout()!.scale * media.cellPixels() * 100)}%`
   const fps = () => metadata()?.fps || 30
@@ -173,6 +238,10 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
       setImage(undefined)
       setError(undefined)
       setView(undefined)
+      setStackDirectionOverride(undefined)
+      setStackImages({})
+      setStackPaneStages({})
+      setStackErrors({})
     })
   }
 
@@ -285,7 +354,16 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
         zoom((_, view) => ({ ...view, zoom: target }), target === 1 ? "Fit" : target === fill ? "Fill" : "Actual size")
       }),
       command("i", "Media details", () => setInfo((value) => !value)),
-      command("c", "Copy path", () => (mediaPath(current()) ? fileActions.copy() : flash("No file to copy"))),
+      command("c", "Copy path", () => (slidePath(current()) ? fileActions.copy() : flash("No file to copy"))),
+      command("s", "Flip stack direction", () => {
+        if (!stack()) return
+        const next = stackDirection() === "horizontal" ? "vertical" : "horizontal"
+        batch(() => {
+          setStackDirectionOverride(next)
+          setView(undefined)
+        })
+        flash(next === "horizontal" ? "Stacked horizontal" : "Stacked vertical")
+      }),
       command("?,shift+?,shift+/", "Keys", () => {
         setKeyScroll(0)
         setKeys((value) => !value)
@@ -329,7 +407,27 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
 
   const infoRows = () => {
     const item = current()
+    const activeStack = item.stack
     const area = layout()
+    if (activeStack) {
+      const rows = [
+        ["Name", Locale.truncateMiddle(slideTitle(item), 40)],
+        ["Stack", `${activeStack.items.length} images · ${stackDirection()}`],
+        ...activeStack.items.map((pane, idx) => {
+          const size = stackImages()[idx]
+          const label = Locale.truncateMiddle(pane.name ?? mediaName(pane), 26)
+          return [`Image ${idx + 1}`, size ? `${label} · ${size.width}×${size.height}` : label]
+        }),
+        [
+          "Protocol",
+          media.protocol() === "kitty"
+            ? `kitty · ${fileState() === "ready" ? "file" : fileState() === "probing" ? "probing" : "raw"}`
+            : media.protocol(),
+        ],
+        ["Zoom", area && zoomed() ? percent() : "fit"],
+      ]
+      return rows
+    }
     const bytes = item.path ? Bun.file(item.path).size : 0
     const rows = [
       ["Name", Locale.truncateMiddle(mediaName(item), 40)],
@@ -395,13 +493,23 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
     )
   }
 
-  function ImageStage(stageProps: { item: MediaItem }) {
+  function ImageStage(stageProps: {
+    item: MediaItem
+    layout?: () => ReturnType<typeof layoutView> | undefined
+    sourceSize?: () => Size | undefined
+    onLoadSize?: (size: Size) => void
+    onFail?: () => void
+  }) {
     const source = createImageSource(() => stageProps.item)
     const [svgText, setSvgText] = createSignal<string>()
     const [crisp, setCrisp] = createSignal<{ key: string; bytes: Uint8Array }>()
+    const activeLayout = () => (stageProps.layout ? stageProps.layout() : layout())
+    const activeSize = () => (stageProps.sourceSize ? stageProps.sourceSize() : image())
 
     createEffect(() => {
-      if (source.failed()) setError(["Couldn't load this image"])
+      if (!source.failed()) return
+      if (stageProps.onFail) stageProps.onFail()
+      else setError(["Couldn't load this image"])
     })
 
     createEffect(
@@ -423,8 +531,8 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
 
     const vectorTarget = createMemo(() => {
       const markup = svgText()
-      const currentLayout = layout()
-      const base = image()
+      const currentLayout = activeLayout()
+      const base = activeSize()
       if (!markup || !currentLayout || !base || currentLayout.view.zoom <= 1) return undefined
       const width = Math.min(2400, Math.max(640, Math.round(currentLayout.rect.width * media.cellPixels())))
       if (currentLayout.crop.width >= width) return undefined
@@ -473,15 +581,96 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
       <image
         source={activeCrisp() ?? source.source()}
         fit="fit"
-        crop={activeCrisp() ? undefined : layout()?.crop}
+        crop={activeCrisp() ? undefined : activeLayout()?.crop}
         protocol="auto"
         width="100%"
         height="100%"
         onLoad={(loaded) => {
-          if (!activeCrisp() && !image()) setImage({ width: loaded.width, height: loaded.height })
+          if (activeCrisp()) return
+          if (stageProps.onLoadSize) stageProps.onLoadSize({ width: loaded.width, height: loaded.height })
+          else if (!image()) setImage({ width: loaded.width, height: loaded.height })
         }}
         onError={source.onError}
       />
+    )
+  }
+
+  function StackStage(stageProps: { items: readonly MediaItem[] }) {
+    return (
+      <box
+        id="media-viewer-stack"
+        flexDirection={stackDirection() === "horizontal" ? "row" : "column"}
+        width="100%"
+        height="100%"
+        paddingX={2}
+        gap={stackDirection() === "horizontal" ? 2 : 1}
+      >
+        <For each={stageProps.items}>
+          {(paneItem, paneIndex) => (
+            <box
+              id={`media-viewer-stack-pane-${paneIndex()}`}
+              flexGrow={1}
+              flexBasis={0}
+              minWidth={1}
+              minHeight={1}
+              flexDirection="column"
+            >
+              <Show when={paneItem.name}>
+                <box flexShrink={0}>
+                  <text fg={theme.text.muted} wrapMode="none" truncate selectable={false}>
+                    {paneItem.name}
+                  </text>
+                </box>
+              </Show>
+              <box
+                flexGrow={1}
+                minWidth={1}
+                minHeight={1}
+                width="100%"
+                onSizeChange={function (this: BoxRenderable) {
+                  const idx = paneIndex()
+                  const next = { x: this.x, y: this.y, width: this.width, height: this.height }
+                  setStackPaneStages((prev) => {
+                    const cur = prev[idx]
+                    if (
+                      cur &&
+                      cur.x === next.x &&
+                      cur.y === next.y &&
+                      cur.width === next.width &&
+                      cur.height === next.height
+                    )
+                      return prev
+                    return { ...prev, [idx]: next }
+                  })
+                }}
+              >
+                <Show
+                  when={stackErrors()[paneIndex()]}
+                  fallback={
+                    <ImageStage
+                      item={paneItem}
+                      layout={() => paneLayout(paneIndex())}
+                      sourceSize={() => stackImages()[paneIndex()]}
+                      onLoadSize={(size) =>
+                        setStackImages((prev) => (prev[paneIndex()] ? prev : { ...prev, [paneIndex()]: size }))
+                      }
+                      onFail={() => setStackErrors((prev) => ({ ...prev, [paneIndex()]: "Couldn't load this image" }))}
+                    />
+                  }
+                >
+                  {(message) => (
+                    <box width="100%" height="100%" alignItems="center" justifyContent="center">
+                      <text fg={theme.text.feedback.error.base} wrapMode="word">
+                        {message()}
+                      </text>
+                    </box>
+                  )}
+                </Show>
+              </box>
+            </box>
+          )}
+        </For>
+      </box>
     )
   }
 
@@ -505,7 +694,7 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
           <text
             attributes={
               (newDesigns() ? TextAttributes.NONE : TextAttributes.BOLD) |
-              (fileActions.hovered() && mediaPath(current()) ? TextAttributes.UNDERLINE : TextAttributes.NONE)
+              (fileActions.hovered() && slidePath(current()) ? TextAttributes.UNDERLINE : TextAttributes.NONE)
             }
             fg={theme.text.base}
             wrapMode="none"
@@ -516,7 +705,7 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
             onMouseOut={fileActions.onMouseOut}
             {...nameClick}
           >
-            {mediaName(current())}
+            {slideTitle(current())}
           </text>
           <box flexDirection="row" gap={2} flexShrink={0}>
             <text fg={theme.text.muted} selectable={false}>
@@ -562,9 +751,35 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
         onMouseScroll={function (this: BoxRenderable, event: MouseEvent) {
           const direction = event.scroll?.direction
           if (!geometry() || (direction !== "up" && direction !== "down")) return
+          const factor = direction === "up" ? 1.25 : 0.8
+          if (stack()) {
+            const panes = stackPaneStages()
+            const hit = Object.entries(panes).find(
+              ([, box]) =>
+                event.x >= box.x && event.x < box.x + box.width && event.y >= box.y && event.y < box.y + box.height,
+            )
+            const primary = primaryStackPane()
+            const hitIndex = hit ? Number(hit[0]) : undefined
+            const paneGeo = hitIndex !== undefined ? paneGeometry(hitIndex) : undefined
+            const currentPaneLayout = hitIndex !== undefined ? paneLayout(hitIndex) : undefined
+            if (hit && paneGeo && currentPaneLayout && primary) {
+              event.stopPropagation()
+              const point = { x: event.x - hit[1].x, y: event.y - hit[1].y }
+              const nextPane = zoomAt(paneGeo, currentPaneLayout.view, factor, point)
+              setView(
+                layoutView(primary.geometry, {
+                  zoom: nextPane.zoom,
+                  x: (nextPane.x / paneGeo.source.width) * primary.geometry.source.width,
+                  y: (nextPane.y / paneGeo.source.height) * primary.geometry.source.height,
+                }).view,
+              )
+              flash(zoomed() ? `Zoom ${percent()}` : "Fit")
+              return
+            }
+          }
           event.stopPropagation()
           const point = { x: event.x - this.x, y: event.y - this.y }
-          zoom((value, view) => zoomAt(value, view, direction === "up" ? 1.25 : 0.8, point))
+          zoom((value, view) => zoomAt(value, view, factor, point))
         }}
       >
         <Show
@@ -573,6 +788,7 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
             <Show when={current()} keyed>
               {(item) => (
                 <Switch>
+                  <Match when={item.stack}>{(stacked) => <StackStage items={stacked().items} />}</Match>
                   <Match when={item.kind === "image"}>
                     <ImageStage item={item} />
                   </Match>
@@ -775,6 +991,23 @@ function Card(props: { item: MediaItem; width: number; current: boolean; onOpen:
         {...click}
       >
         <Switch>
+          <Match when={props.item.stack}>
+            {(stacked) => (
+              <box
+                flexDirection={stacked().direction === "horizontal" ? "row" : "column"}
+                width="100%"
+                height="100%"
+              >
+                <For each={stacked().items.slice(0, 2)}>
+                  {(sub) => (
+                    <box flexGrow={1} flexBasis={0} minWidth={1} minHeight={1}>
+                      <TileImage item={sub} />
+                    </box>
+                  )}
+                </For>
+              </box>
+            )}
+          </Match>
           <Match when={props.item.kind === "image"}>
             <TileImage item={props.item} />
           </Match>
@@ -796,10 +1029,21 @@ function Card(props: { item: MediaItem; width: number; current: boolean; onOpen:
         wrapMode="none"
         selectable={false}
       >
-        {Locale.truncateMiddle(mediaName(props.item), props.width)}
+        {Locale.truncateMiddle(slideTitle(props.item), props.width)}
       </text>
     </box>
   )
+}
+
+function slideTitle(item: MediaItem) {
+  if (!item.stack) return mediaName(item)
+  return item.name || item.stack.items.map(mediaName).join(" · ")
+}
+
+function slidePath(item: MediaItem) {
+  if (!item.stack) return mediaPath(item)
+  const paths = item.stack.items.map(mediaPath).filter((value): value is string => Boolean(value))
+  return paths.length > 0 ? paths.join("\n") : undefined
 }
 
 function unsupported(item: MediaItem) {

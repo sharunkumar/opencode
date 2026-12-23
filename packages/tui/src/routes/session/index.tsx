@@ -127,7 +127,7 @@ import { MediaTile } from "../../component/media/tile"
 import type { MediaItem } from "../../component/media/model"
 import { usePathFormatter } from "../../context/path-format"
 import type { ShowGroup, ShowMedia } from "../../util/tool-display"
-import { flattenShowGroupEntries, parseShowGroup, parseShowMedia } from "../../util/tool-display"
+import { isStackedShowGroup, parseShowGroup, parseShowMedia, showGroupSlides } from "../../util/tool-display"
 import { useLocation } from "../../context/location"
 import { Slot } from "../../plugin/render"
 import { usePlugin } from "../../plugin/context"
@@ -3145,16 +3145,17 @@ type IndexedShowGroup = {
   >
 }
 
-function indexShowGroup(group: ShowGroup, cursor: { value: number }): IndexedShowGroup {
+function indexShowGroup(group: ShowGroup, cursor: { value: number }, sharedIndex?: number): IndexedShowGroup {
+  const fixedIndex = sharedIndex ?? (isStackedShowGroup(group) ? cursor.value++ : undefined)
   return {
     ...(group.title ? { title: group.title } : {}),
     layout: group.layout,
     items: group.items.map((node) => {
       if (node.kind === "media") {
-        const index = cursor.value++
+        const index = fixedIndex ?? cursor.value++
         return { kind: "media" as const, entry: { shown: node.media, item: showMediaItem(node.media), index } }
       }
-      return { kind: "group" as const, group: indexShowGroup(node.group, cursor) }
+      return { kind: "group" as const, group: indexShowGroup(node.group, cursor, fixedIndex) }
     }),
   }
 }
@@ -3301,9 +3302,22 @@ function ShowGroupView(props: { group: ShowGroup }) {
   const media = useMedia()
   const renderer = useRenderer()
   const gallery = createMemo(() =>
-    flattenShowGroupEntries(props.group).map((entry) => {
-      const item = showMediaItem(entry.media)
-      return entry.breadcrumb.length > 0 ? { ...item, breadcrumb: entry.breadcrumb } : item
+    showGroupSlides(props.group).map((slide): MediaItem => {
+      if (slide.kind === "single") {
+        const item = showMediaItem(slide.media)
+        return slide.breadcrumb.length > 0 ? { ...item, breadcrumb: slide.breadcrumb } : item
+      }
+      const items = slide.items.map(showMediaItem)
+      const first = items[0]!
+      return {
+        id: `show:stack:${slide.direction}:${items.map((item) => item.uri).join("|")}`,
+        kind: "image",
+        mime: first.mime,
+        uri: first.uri,
+        name: slide.title ?? items.map((item) => item.name ?? item.uri).join(" · "),
+        ...(slide.breadcrumb.length > 0 ? { breadcrumb: slide.breadcrumb } : {}),
+        stack: { direction: slide.direction, items },
+      }
     }),
   )
   const indexed = createMemo(() => indexShowGroup(props.group, { value: 0 }))

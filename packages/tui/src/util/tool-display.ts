@@ -76,11 +76,14 @@ export function parseShowMedia(value: unknown): ShowMedia | undefined {
   return svg ? { uri, mime, name, kind, svg } : { uri, mime, name, kind }
 }
 
+export type ShowGroupStack = "horizontal" | "vertical"
+
 export type ShowGroupNode = { kind: "media"; media: ShowMedia } | { kind: "group"; group: ShowGroup }
 
 export type ShowGroup = {
   title?: string
   layout: "row" | "column"
+  stack?: ShowGroupStack
   items: readonly ShowGroupNode[]
 }
 
@@ -105,7 +108,13 @@ export function parseShowGroup(value: unknown, depth = 0): ShowGroup | undefined
   }
   if (items.length === 0) return
   const title = typeof value.title === "string" && value.title.trim() ? value.title.trim() : undefined
-  return title ? { title, layout, items } : { layout, items }
+  const stack = value.stack === "horizontal" || value.stack === "vertical" ? value.stack : undefined
+  return {
+    ...(title ? { title } : {}),
+    layout,
+    ...(stack ? { stack } : {}),
+    items,
+  }
 }
 
 export type ShowGroupEntry = {
@@ -125,6 +134,46 @@ export function flattenShowGroupEntries(group: ShowGroup, breadcrumb: readonly s
 
 export function flattenShowGroup(group: ShowGroup): ShowMedia[] {
   return flattenShowGroupEntries(group).map((entry) => entry.media)
+}
+
+export type ShowGroupSlide =
+  | {
+      readonly kind: "single"
+      readonly media: ShowMedia
+      readonly breadcrumb: readonly string[]
+    }
+  | {
+      readonly kind: "stack"
+      readonly direction: ShowGroupStack
+      readonly title?: string
+      readonly items: readonly ShowMedia[]
+      readonly breadcrumb: readonly string[]
+    }
+
+export function isStackedShowGroup(group: ShowGroup): boolean {
+  if (!group.stack) return false
+  const items = flattenShowGroup(group)
+  return items.length > 1 && items.every((item) => item.kind === "image")
+}
+
+export function showGroupSlides(group: ShowGroup, breadcrumb: readonly string[] = []): ShowGroupSlide[] {
+  if (isStackedShowGroup(group)) {
+    return [
+      {
+        kind: "stack",
+        direction: group.stack!,
+        ...(group.title ? { title: group.title } : {}),
+        items: flattenShowGroup(group),
+        breadcrumb,
+      },
+    ]
+  }
+  const trail = group.title ? [...breadcrumb, group.title] : breadcrumb
+  return group.items.flatMap((item) =>
+    item.kind === "media"
+      ? [{ kind: "single" as const, media: item.media, breadcrumb: trail }]
+      : showGroupSlides(item.group, trail),
+  )
 }
 
 /** A script that ran more calls of the same tool than this shows them as one group, expanded on click. */

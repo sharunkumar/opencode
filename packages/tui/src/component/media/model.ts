@@ -3,6 +3,11 @@ import path from "node:path"
 import { deduplicateVisibleImages } from "../../prompt/attachment"
 import { toolDisplayContent } from "../../util/tool-display"
 
+export type MediaStack = Readonly<{
+  direction: "horizontal" | "vertical"
+  items: readonly MediaItem[]
+}>
+
 export type MediaItem = Readonly<{
   /** Stable for the same message and position, so a clicked item can be found again in a recollected gallery. */
   id: string
@@ -21,6 +26,8 @@ export type MediaItem = Readonly<{
   svg?: string
   /** Titled group hierarchy from a `show_group` result, outermost first, shown as the viewer breadcrumb. */
   breadcrumb?: readonly string[]
+  /** Stacked images displayed together on one fullscreen viewer slide (from `show_group` `stack`). */
+  stack?: MediaStack
 }>
 
 export const MEDIA_EXTENSIONS: Record<string, string> = {

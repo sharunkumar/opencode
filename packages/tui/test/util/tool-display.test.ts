@@ -8,8 +8,10 @@ import {
   flattenShowGroupEntries,
   groupExecuteCalls,
   groupShellCalls,
+  isStackedShowGroup,
   parseShowGroup,
   parseShowMedia,
+  showGroupSlides,
   fitExecuteCallSummary,
   primitiveInputSummary,
   toolDisplayMetadata,
@@ -213,10 +215,82 @@ describe("parseShowGroup", () => {
     expect(parsed ? flattenShowGroupEntries(parsed).map((entry) => entry.breadcrumb) : []).toEqual([["Outer"], []])
   })
 
+  test("parses stack and collapses stacked subgroups into combined viewer slides", () => {
+    const parsed = parseShowGroup({
+      title: "Gallery",
+      layout: "column",
+      items: [
+        {
+          kind: "group",
+          group: {
+            title: "1. Before / After",
+            layout: "row",
+            stack: "horizontal",
+            items: [
+              { kind: "media", media: media("before-1") },
+              { kind: "media", media: media("after-1") },
+            ],
+          },
+        },
+        {
+          kind: "group",
+          group: {
+            title: "2. Vertical",
+            layout: "column",
+            stack: "vertical",
+            items: [
+              { kind: "media", media: media("top-2") },
+              { kind: "media", media: media("bottom-2") },
+            ],
+          },
+        },
+        {
+          kind: "group",
+          group: {
+            title: "3. Single",
+            layout: "row",
+            stack: "horizontal",
+            items: [{ kind: "media", media: media("only-3") }],
+          },
+        },
+      ],
+    })
+    expect(parsed).toBeDefined()
+    expect(parsed!.items[0]?.kind === "group" && isStackedShowGroup(parsed!.items[0].group)).toBe(true)
+    expect(parsed!.items[2]?.kind === "group" && isStackedShowGroup(parsed!.items[2].group)).toBe(false)
+    expect(showGroupSlides(parsed!)).toEqual([
+      {
+        kind: "stack",
+        direction: "horizontal",
+        title: "1. Before / After",
+        items: [media("before-1"), media("after-1")],
+        breadcrumb: ["Gallery"],
+      },
+      {
+        kind: "stack",
+        direction: "vertical",
+        title: "2. Vertical",
+        items: [media("top-2"), media("bottom-2")],
+        breadcrumb: ["Gallery"],
+      },
+      {
+        kind: "single",
+        media: media("only-3"),
+        breadcrumb: ["Gallery", "3. Single"],
+      },
+    ])
+  })
+
   test("ignores invalid or empty groups", () => {
     expect(parseShowGroup(null)).toBeUndefined()
     expect(parseShowGroup({ layout: "grid", items: [] })).toBeUndefined()
     expect(parseShowGroup({ layout: "row", items: [] })).toBeUndefined()
+    const invalidStack = parseShowGroup({
+      layout: "row",
+      stack: "diagonal",
+      items: [{ kind: "media", media: media("a") }],
+    })
+    expect(invalidStack?.stack).toBeUndefined()
   })
 })
 describe("fitExecuteCallSummary", () => {

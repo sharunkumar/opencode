@@ -327,6 +327,96 @@ describe("custom.tool.show", () => {
       })
     }),
   )
+
+  it.live("normalizes stack options on show_group and rejects videos in stacked groups", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const before = path.join(dir.path, "before.png")
+      const after = path.join(dir.path, "after.png")
+      const clip = path.join(dir.path, "clip.mp4")
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
+      const mp4 = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 0])
+      yield* Effect.promise(() => Promise.all([Bun.write(before, png), Bun.write(after, png), Bun.write(clip, mp4)]))
+
+      const registry = yield* Tool.Service
+      const plugins = yield* host
+      yield* CustomShowPlugin.Plugin.effect(plugins)
+
+      const stacked = yield* executeTool(registry, {
+        sessionID: Session.ID.make("ses_show_group_stack"),
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-show-group-stack",
+          name: "show_group",
+          input: {
+            title: "Before / After Gallery",
+            items: [
+              {
+                kind: "group",
+                title: "Pair 1",
+                stack: true,
+                items: [
+                  { kind: "image", path: before, caption: "Before" },
+                  { kind: "image", path: after, caption: "After" },
+                ],
+              },
+              {
+                kind: "group",
+                title: "Pair 2",
+                stack: "vertical",
+                items: [
+                  { kind: "image", path: before, caption: "Top" },
+                  { kind: "image", path: after, caption: "Bottom" },
+                ],
+              },
+              {
+                kind: "group",
+                title: "Pair 3",
+                stack: false,
+                items: [{ kind: "image", path: before, caption: "Single" }],
+              },
+            ],
+          },
+        },
+      })
+      expect(stacked).toMatchObject({
+        status: "completed",
+        metadata: {
+          showGroup: {
+            title: "Before / After Gallery",
+            layout: "column",
+            items: [
+              { kind: "group", group: { title: "Pair 1", layout: "row", stack: "horizontal" } },
+              { kind: "group", group: { title: "Pair 2", layout: "column", stack: "vertical" } },
+              { kind: "group", group: { title: "Pair 3", layout: "row" } },
+            ],
+          },
+        },
+      })
+      const thirdGroup = (stacked.metadata as { showGroup: { items: Array<{ group: Record<string, unknown> }> } })
+        .showGroup.items[2]!.group
+      expect(thirdGroup).not.toHaveProperty("stack")
+
+      const rejected = yield* executeTool(registry, {
+        sessionID: Session.ID.make("ses_show_group_stack_video"),
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-show-group-stack-video",
+          name: "show_group",
+          input: {
+            stack: true,
+            items: [
+              { kind: "image", path: before },
+              { kind: "video", path: clip },
+            ],
+          },
+        },
+      })
+      expect(rejected).toMatchObject({ status: "error" })
+    }),
+  )
 })
 
 describe("custom.tool.cancel-hints", () => {

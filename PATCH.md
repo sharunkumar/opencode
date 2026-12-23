@@ -214,7 +214,7 @@ The plugin `custom.tool.tabs` adds the `tabs` tool to list, open, close, and mov
 
 ## Show Files
 
-The plugin `custom.tool.show` adds `show_image`, `show_video`, `show_svg`, and `show_group` (namespace `show`). `show_group` arranges media and nested subgroups into titled `row` / `column` layouts, and the fullscreen viewer shows the group breadcrumb. `show_svg` accepts inline SVG or a local `.svg` path, rasterizes to PNG, and keeps the `.svg` URI so the TUI viewer re-rasterizes cropped zoom views sharply. Files render as previews without entering model context and must pass the `read` permission.
+The plugin `custom.tool.show` adds `show_image`, `show_video`, `show_svg`, and `show_group` (namespace `show`). `show_group` arranges media and nested subgroups into titled `row` / `column` layouts, supports `stack` (`true` / `"horizontal"` or `"vertical"`) to view a group's images together on a single fullscreen gallery slide (with synchronized zoom/pan and `s` to flip direction), and shows the group breadcrumb in the fullscreen viewer. `show_svg` accepts inline SVG or a local `.svg` path, rasterizes to PNG, and keeps the `.svg` URI so the TUI viewer re-rasterizes cropped zoom views sharply. Files render as previews without entering model context and must pass the `read` permission.
 
 ## Revert Leaves Files Alone
 
