@@ -400,13 +400,15 @@ const layer = Layer.effect(
       }),
       fork: Effect.fn("Session.fork")(function* (input) {
         const parent = yield* result.get(input.sessionID)
+        // A staged revert hides its message and everything after it, so a full fork stops before it.
+        const before = input.before ?? parent.revert?.messageID
         const boundary = yield* db
           .select({ id: SessionMessageTable.id })
           .from(SessionMessageTable)
           .where(
             and(
               eq(SessionMessageTable.session_id, input.sessionID),
-              input.before ? eq(SessionMessageTable.id, input.before) : undefined,
+              before ? eq(SessionMessageTable.id, before) : undefined,
             ),
           )
           .orderBy(desc(SessionMessageTable.seq))
@@ -440,7 +442,7 @@ const layer = Layer.effect(
           .publish(SessionEvent.Forked, {
             sessionID,
             parentID: parent.id,
-            boundary: { type: input.before ? "before" : "through", messageID: boundary.id },
+            boundary: { type: before ? "before" : "through", messageID: boundary.id },
             destination,
             ...inherited,
           })

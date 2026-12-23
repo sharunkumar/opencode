@@ -18,7 +18,7 @@ import {
 } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Event } from "@opencode/schema/job"
-import type { Info as JobInfo, Progress as JobProgress } from "@opencode/schema/job"
+import type { Info as JobInfo, Progress } from "@opencode/schema/job"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
 import { JobList } from "./job/list.js"
@@ -95,7 +95,7 @@ export type Info = {
   output?: string
   error?: string
   cancelled_by?: CancelSource
-  progress?: JobProgress
+  progress?: Progress
   metadata?: Record<string, unknown>
   notificationID?: SessionMessage.ID
   /** Cancelled with `quiet`: the caller reported the cancel itself, so no completion notice follows. */
@@ -214,7 +214,7 @@ export type BackgroundAllInput = {
 export interface Interface {
   readonly get: (id: string) => Effect.Effect<Info | undefined>
   /** Record generic live progress for a running job and publish its updated listing when changed. */
-  readonly progress: (id: string, progress: JobProgress) => Effect.Effect<Info | undefined>
+  readonly progress: (id: string, progress: Progress) => Effect.Effect<Info | undefined>
   readonly start: (input: StartInput) => Effect.Effect<Info>
   readonly wait: (input: WaitInput) => Effect.Effect<WaitResult>
   readonly block: (input: BlockInput) => Effect.Effect<BlockResult | undefined>
@@ -256,14 +256,14 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Job") {}
 
-function cloneProgress(progress: JobProgress): JobProgress {
+function cloneProgress(progress: Progress): Progress {
   return {
     ...progress,
     ...(progress.previews ? { previews: [...progress.previews] } : {}),
   }
 }
 
-function progressEqual(a: JobProgress | undefined, b: JobProgress | undefined): boolean {
+function progressEqual(a: Progress | undefined, b: Progress | undefined): boolean {
   if (a === b) return true
   if (!a || !b) return false
   if (
