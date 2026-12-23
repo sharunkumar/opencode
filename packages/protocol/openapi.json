@@ -21914,9 +21914,6 @@
               "full_codemode": {
                 "type": "boolean"
               },
-              "codemode_wait": {
-                "type": "boolean"
-              },
               "subagent_join": {
                 "type": "boolean"
               },
@@ -21945,9 +21942,6 @@
                 "type": "boolean"
               },
               "sqlite_fts": {
-                "type": "boolean"
-              },
-              "litellm_gateways": {
                 "type": "boolean"
               },
               "portkey": {
