@@ -553,6 +553,7 @@ function findTagClose(text: string, start: number): number {
       quote = ch
       continue
     }
+    if (ch === "<") return -1
     if (ch === ">") return i
   }
   return -1
