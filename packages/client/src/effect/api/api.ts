@@ -3045,9 +3045,6 @@ export type ExperimentalSpaceUnsubscribeOperation<E = never> = (
 export type ExperimentalSpaceResetOutput = void
 export type ExperimentalSpaceResetOperation<E = never> = () => Effect.Effect<ExperimentalSpaceResetOutput, E>
 
-export type ExperimentalLocationScratchOutput = Location.PublicRef
-export type ExperimentalLocationScratchOperation<E = never> = () => Effect.Effect<ExperimentalLocationScratchOutput, E>
-
 export interface ExperimentalApi<E = never> {
   readonly persistentPty: {
     readonly read: ExperimentalPersistentPtyReadOperation<E>
@@ -3124,7 +3121,6 @@ export interface ExperimentalApi<E = never> {
     readonly unsubscribe: ExperimentalSpaceUnsubscribeOperation<E>
     readonly reset: ExperimentalSpaceResetOperation<E>
   }
-  readonly location: { readonly scratch: ExperimentalLocationScratchOperation<E> }
 }
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }

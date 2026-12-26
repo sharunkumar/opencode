@@ -93,7 +93,7 @@ Any tool called more than 3 times inside an `execute` script (`read`, `shell`, `
 
 Direct `shell` calls and `execute` calls (`full_codemode`) have no default timeout and wait until the command or script finishes. An explicit `timeout` still applies: a foreground call moves to the background and a background shell stops. For `shell`, `timeout: 0` also means no timeout.
 
-A `shell` call inside `execute` takes no `timeout` and runs until exit; only the outer `execute` call's `timeout` moves the script and its commands to the background.
+A `shell` call inside `execute` also has no default timeout and runs until exit; passing an explicit `timeout` stops the command and throws (`0` also means no timeout).
 
 ## Direct Shell with `full_codemode`
 
@@ -105,7 +105,7 @@ The Code Mode catalog instructions dynamically list every active host global and
 
 ## Direct Search Tools with `full_codemode`
 
-With `full_codemode`, `glob`, `grep`, and `webfetch` remain direct tools instead of being hidden.
+With `full_codemode`, `glob` and `grep` remain direct tools instead of being hidden.
 
 ## `/timeouts` Command
 
@@ -223,10 +223,6 @@ The plugin `custom.tool.show` adds `show_image`, `show_video`, `show_svg`, and `
 ## Session Children Tool
 
 The plugin `custom.tool.session-children` adds `opencode.session.children`, listing child sessions (subagents) of the current or given session with `sessionID`, `title`, `agent`, and `running` status.
-
-## Quiet Subagent While Background Work Runs
-
-A subagent stays running and does not report back to its parent when it goes idle if it still has running background work (such as a background shell or nested subagent). Failures and user interruptions still report immediately.
 
 ## Instruction Filenames
 

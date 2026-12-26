@@ -7,7 +7,6 @@ import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { Flag } from "@opencode/core/flag"
 import { Instance } from "@opencode/core/instance/service"
 import { Job } from "@opencode/core/job"
 import { JobTable } from "@opencode/core/job/sql"
@@ -211,150 +210,6 @@ describe("SubagentReport settlement", () => {
     }),
   )
 
-  it.effect("suppresses intermediate report while child still has running background work", () =>
-    Effect.gen(function* () {
-      const database = yield* Database.Service
-      const jobs = yield* Job.Service
-      const parent = sessionID("ses_bgreport_parent")
-      const child = sessionID("ses_bgreport_child")
-      const active = sessionID("ses_bgreport_active")
-      const cancelled = sessionID("ses_bgreport_cancelled")
-      const stopping = sessionID("ses_bgreport_stopping")
-      yield* seedSessions(database, [parent])
-      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Background audit" })
-      yield* seedSessions(database, [active, cancelled, stopping], { parent_id: child })
-
-      const shell = yield* jobs.start({
-        id: "sh_bgreport_shell",
-        type: "shell",
-        recovery: { kind: "shell", sessionID: child, shellID: "sh_1", command: "bun test\n  --watch" },
-        background: true,
-        run: Effect.never,
-      })
-      const image = yield* jobs.start({
-        id: "image_bgreport",
-        type: "generate_image",
-        recovery: { kind: "image", sessionID: child, path: "/tmp/chart.png", model: "test/painter" },
-        background: true,
-        run: Effect.never,
-      })
-      yield* jobs.start({
-        id: cancelled,
-        type: "subagent",
-        recovery: {
-          kind: "subagent",
-          parentSessionID: child,
-          childSessionID: cancelled,
-          agent: "explore",
-          description: "Cancelled descendant",
-        },
-        background: true,
-        run: Effect.never,
-      })
-      yield* jobs.cancel(cancelled, { source: "user" })
-
-      const started = yield* Deferred.make<void>()
-      const released = yield* Deferred.make<void>()
-      const stoppingStarted = yield* Deferred.make<void>()
-      const cleanup = yield* Deferred.make<void>()
-      const gate = Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(released)))
-      const scope = yield* Scope.make()
-      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const reply = replies(database, child, "Started tests")
-      const context = yield* buildExecution(scope, (input) => {
-        if (input.sessionID === active || input.sessionID === cancelled) return gate
-        if (input.sessionID === stopping)
-          return Deferred.succeed(stoppingStarted, undefined).pipe(
-            Effect.andThen(Effect.never),
-            Effect.onInterrupt(() => Deferred.await(cleanup)),
-          )
-        return reply(input)
-      })
-      const execution = Context.get(context, SessionExecution.Service)
-      yield* execution.resume(active).pipe(Effect.forkIn(scope))
-      yield* execution.resume(cancelled).pipe(Effect.forkIn(scope))
-      yield* execution.resume(stopping).pipe(Effect.forkIn(scope))
-      yield* Deferred.await(started)
-      yield* Deferred.await(stoppingStarted)
-      // A stopping execution still owns cleanup, but it is no longer running work.
-      expect(yield* execution.interrupt(stopping)).toBe(true)
-      expect(yield* execution.isActive(stopping)).toBe(true)
-
-      yield* execution.wake(child)
-      yield* execution.awaitIdle(child)
-
-      // Descendants are still draining, so the parent is not woken with an intermediate report.
-      expect(yield* execution.isActive(active)).toBe(true)
-      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
-
-      if (!shell.notificationID || !image.notificationID) return yield* Effect.die("background marker missing")
-      yield* jobs.completeBackground(shell.notificationID)
-      yield* jobs.completeBackground(image.notificationID)
-      yield* Deferred.succeed(cleanup, undefined)
-    }),
-  )
-
-  it.effect("reports each later busy period with its own boundary and without stale running work", () =>
-    Effect.gen(function* () {
-      const database = yield* Database.Service
-      const jobs = yield* Job.Service
-      const parent = sessionID("ses_period_parent")
-      const child = sessionID("ses_period_child")
-      yield* seedSessions(database, [parent])
-      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Turn audit" })
-
-      const shellDone = yield* Deferred.make<void>()
-      const shell = yield* jobs.start({
-        id: "sh_period_shell",
-        type: "shell",
-        recovery: { kind: "shell", sessionID: child, shellID: "sh_turn", command: "bun test" },
-        background: true,
-        run: Deferred.await(shellDone).pipe(Effect.as("done")),
-      })
-      const scope = yield* Scope.make()
-      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(
-        scope,
-        replies(database, child, "Started tests", "Tests green", "Follow-up answer"),
-      )
-      const execution = Context.get(context, SessionExecution.Service)
-
-      yield* execution.wake(child)
-      yield* execution.awaitIdle(child)
-      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
-
-      // The shell finishing wakes the child: once no background work remains, it reports the final answer.
-      yield* Deferred.succeed(shellDone, undefined)
-      yield* jobs.wait({ id: shell.id })
-      const marker = (yield* jobs.pendingBackground)[0]
-      if (!marker) return yield* Effect.die("shell marker missing")
-      yield* jobs.completeBackground(marker.notificationID)
-      yield* execution.wake(child)
-      yield* execution.awaitIdle(child)
-
-      const second = yield* SessionInbox.list(database.db, parent)
-      expect(second).toHaveLength(1)
-      expect(text(second[0])).toContain("Tests green")
-      expect(text(second[0])).not.toContain("Started tests")
-      expect(text(second[0])).not.toContain("Background work still running:")
-
-      // A human or parent follow-up prompt is another period with its own answer.
-      const inbox = yield* SessionInbox.Service
-      yield* inbox.admit({
-        id: SessionMessage.ID.create(),
-        sessionID: child,
-        item: { type: "user", payload: { text: "Follow up" }, delivery: "steer" },
-      })
-      yield* execution.wake(child)
-      yield* execution.awaitIdle(child)
-      const third = yield* SessionInbox.list(database.db, parent)
-      expect(third).toHaveLength(2)
-      expect(third[1]?.id).not.toBe(second[0]?.id)
-      expect(text(third[1])).toContain("Follow-up answer")
-      expect(text(third[1])).not.toContain("Tests green")
-    }),
-  )
-
   it.effect("keeps control-only periods quiet while background jobs still report their own completion", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -407,7 +262,7 @@ describe("SubagentReport settlement", () => {
     }),
   )
 
-  it.effect("reports failures and user interruptions with running work preserved", () =>
+  it.effect("reports failures and user interruptions without listing running work", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
       const jobs = yield* Job.Service
@@ -454,7 +309,6 @@ describe("SubagentReport settlement", () => {
       const reports = yield* SessionInbox.list(database.db, parent)
       expect(text(reports[0])).toContain('state="error"')
       expect(text(reports[0])).toContain("Disconnected")
-      expect(text(reports[0])).toContain("Background work still running:\n- shell (sh_fail): bun test")
 
       yield* execution.resume(cancelled).pipe(Effect.forkIn(scope))
       yield* Deferred.await(started)
@@ -464,7 +318,6 @@ describe("SubagentReport settlement", () => {
       expect(afterCancel).toHaveLength(2)
       expect(text(afterCancel[1])).toContain('state="cancelled"')
       expect(text(afterCancel[1])).toContain("Subagent cancelled by the user")
-      expect(text(afterCancel[1])).toContain("Background work still running:\n- shell (sh_cancel): bun test")
     }),
   )
 
@@ -553,7 +406,7 @@ describe("SubagentReport settlement", () => {
   )
 })
 
-describe("SubagentReport under subagent_join", () => {
+describe("SubagentReport joined settlement", () => {
   const recoveryFor = (parent: SessionID, child: SessionID, description = "Child audit") => ({
     kind: "subagent" as const,
     parentSessionID: parent,
@@ -597,9 +450,7 @@ describe("SubagentReport under subagent_join", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, replies(database, child, "Turn one final", "Turn two final"), {
-        join: true,
-      })
+      const context = yield* buildExecution(scope, replies(database, child, "Turn one final", "Turn two final"))
       const execution = Context.get(context, SessionExecution.Service)
       yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child), {
         stopTree: stopTreeFor(jobs, execution),
@@ -668,7 +519,7 @@ describe("SubagentReport under subagent_join", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, replies(database, child, "Persistent turn done"), { join: true })
+      const context = yield* buildExecution(scope, replies(database, child, "Persistent turn done"))
       const execution = Context.get(context, SessionExecution.Service)
       yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Persistent only"))
       yield* execution.awaitIdle(child)
@@ -705,15 +556,12 @@ describe("SubagentReport under subagent_join", () => {
       })
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(
-        scope,
-        () =>
-          Effect.fail(
-            new AIError({
-              reason: new AIError.Network({ message: "Disconnected", transport: "http", operation: "request" }),
-            }),
-          ),
-        { join: true },
+      const context = yield* buildExecution(scope, () =>
+        Effect.fail(
+          new AIError({
+            reason: new AIError.Network({ message: "Disconnected", transport: "http", operation: "request" }),
+          }),
+        ),
       )
       const execution = Context.get(context, SessionExecution.Service)
       yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child))
@@ -740,7 +588,7 @@ describe("SubagentReport under subagent_join", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, replies(database, child, "Will be held"), { join: true })
+      const context = yield* buildExecution(scope, replies(database, child, "Will be held"))
       const execution = Context.get(context, SessionExecution.Service)
       const stopTree = stopTreeFor(jobs, execution)
       const shell = yield* jobs.start({
@@ -790,7 +638,7 @@ describe("SubagentReport under subagent_join", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, replies(database, child, "Ancestor answer"), { join: true })
+      const context = yield* buildExecution(scope, replies(database, child, "Ancestor answer"))
       const execution = Context.get(context, SessionExecution.Service)
       const stopTree = stopTreeFor(jobs, execution)
       yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Ancestor"), { stopTree })
@@ -830,15 +678,12 @@ describe("SubagentReport under subagent_join", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(
-        scope,
-        ({ sessionID: id }) =>
-          Effect.gen(function* () {
-            if (id !== parent && id !== child) return
-            const seq = yield* Bus.latestSequence(database.db, id)
-            yield* seedAssistant(database, id, seq + 1, id === parent ? "Parent answer" : "Child answer")
-          }),
-        { join: true },
+      const context = yield* buildExecution(scope, ({ sessionID: id }) =>
+        Effect.gen(function* () {
+          if (id !== parent && id !== child) return
+          const seq = yield* Bus.latestSequence(database.db, id)
+          yield* seedAssistant(database, id, seq + 1, id === parent ? "Parent answer" : "Child answer")
+        }),
       )
       const execution = Context.get(context, SessionExecution.Service)
       const stopTree = SessionStopTree.make(
@@ -852,9 +697,9 @@ describe("SubagentReport under subagent_join", () => {
             readonly sessionID: SessionID
             readonly inboxID: SessionMessage.ID
           }) =>
-            inbox.cancel({ id: inboxID, sessionID }).pipe(
-              Effect.tap(() => execution.recheckSubagentReports?.() ?? Effect.void),
-            ),
+            inbox
+              .cancel({ id: inboxID, sessionID })
+              .pipe(Effect.tap(() => execution.recheckSubagentReports?.() ?? Effect.void)),
           interrupt: (id: SessionID) => execution.interrupt(id),
           wait: (id: SessionID) => execution.awaitIdle(id),
           active: execution.active,
@@ -887,45 +732,45 @@ describe("SubagentReport under subagent_join", () => {
     }),
   )
 
-  it.effect("a reused subagent's later report starts after the previous report's cursor and NO_TEXT is used when empty", () =>
-    Effect.gen(function* () {
-      const database = yield* Database.Service
-      const jobs = yield* Job.Service
-      const parent = sessionID("ses_join_reuse_parent")
-      const child = sessionID("ses_join_reuse_child")
-      yield* seedSessions(database, [parent])
-      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Reused" })
+  it.effect(
+    "a reused subagent's later report starts after the previous report's cursor and NO_TEXT is used when empty",
+    () =>
+      Effect.gen(function* () {
+        const database = yield* Database.Service
+        const jobs = yield* Job.Service
+        const parent = sessionID("ses_join_reuse_parent")
+        const child = sessionID("ses_join_reuse_child")
+        yield* seedSessions(database, [parent])
+        yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Reused" })
 
-      const scope = yield* Scope.make()
-      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, replies(database, child, "First answer", "Second answer"), {
-        join: true,
-      })
-      const execution = Context.get(context, SessionExecution.Service)
-      const stopTree = stopTreeFor(jobs, execution)
+        const scope = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+        const context = yield* buildExecution(scope, replies(database, child, "First answer", "Second answer"))
+        const execution = Context.get(context, SessionExecution.Service)
+        const stopTree = stopTreeFor(jobs, execution)
 
-      yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Reused"), { stopTree })
-      yield* execution.awaitIdle(child)
-      let reports = yield* SessionInbox.list(database.db, parent)
-      expect(reports).toHaveLength(1)
-      expect(text(reports[0])).toContain("First answer")
+        yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Reused"), { stopTree })
+        yield* execution.awaitIdle(child)
+        let reports = yield* SessionInbox.list(database.db, parent)
+        expect(reports).toHaveLength(1)
+        expect(text(reports[0])).toContain("First answer")
 
-      yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Reused"), { stopTree })
-      yield* execution.awaitIdle(child)
-      reports = yield* SessionInbox.list(database.db, parent)
-      expect(reports).toHaveLength(2)
-      expect(text(reports[1])).toContain("Second answer")
-      expect(text(reports[1])).not.toContain("First answer")
+        yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Reused"), { stopTree })
+        yield* execution.awaitIdle(child)
+        reports = yield* SessionInbox.list(database.db, parent)
+        expect(reports).toHaveLength(2)
+        expect(text(reports[1])).toContain("Second answer")
+        expect(text(reports[1])).not.toContain("First answer")
 
-      // An empty run with a report marker still produces NO_TEXT.
-      const emptyChild = sessionID("ses_join_empty_child")
-      yield* seedSessions(database, [emptyChild], { parent_id: parent, agent: "explore", title: "Empty" })
-      yield* SubagentJob.start(jobs, execution, recoveryFor(parent, emptyChild, "Empty"), { stopTree })
-      yield* execution.awaitIdle(emptyChild)
-      reports = yield* SessionInbox.list(database.db, parent)
-      expect(reports).toHaveLength(3)
-      expect(text(reports[2])).toContain(SubagentCompletion.NO_TEXT)
-    }),
+        // An empty run with a report marker still produces NO_TEXT.
+        const emptyChild = sessionID("ses_join_empty_child")
+        yield* seedSessions(database, [emptyChild], { parent_id: parent, agent: "explore", title: "Empty" })
+        yield* SubagentJob.start(jobs, execution, recoveryFor(parent, emptyChild, "Empty"), { stopTree })
+        yield* execution.awaitIdle(emptyChild)
+        reports = yield* SessionInbox.list(database.db, parent)
+        expect(reports).toHaveLength(3)
+        expect(text(reports[2])).toContain(SubagentCompletion.NO_TEXT)
+      }),
   )
 
   it.effect("unholds through prepare when a held subagent wakes after owned work completes", () =>
@@ -949,9 +794,7 @@ describe("SubagentReport under subagent_join", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, replies(database, child, "Before wait", "After completion"), {
-        join: true,
-      })
+      const context = yield* buildExecution(scope, replies(database, child, "Before wait", "After completion"))
       const execution = Context.get(context, SessionExecution.Service)
       yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Unhold child"), {
         stopTree: stopTreeFor(jobs, execution),
@@ -1007,7 +850,7 @@ describe("SubagentReport under subagent_join", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, replies(database, child, "Turn one", "Turn two"), { join: true })
+      const context = yield* buildExecution(scope, replies(database, child, "Turn one", "Turn two"))
       const execution = Context.get(context, SessionExecution.Service)
       yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Persistent wake"), {
         stopTree: stopTreeFor(jobs, execution),
@@ -1046,17 +889,14 @@ describe("SubagentReport under subagent_join", () => {
       let turns = 0
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(
-        scope,
-        ({ sessionID: id }) =>
-          Effect.gen(function* () {
-            if (id !== child) return
-            turns++
-            const seq = yield* Bus.latestSequence(database.db, child)
-            yield* seedAssistant(database, child, seq + 1, "Let me inspect the files first.")
-            yield* seedAssistant(database, child, seq + 2, "The inspection found no issues.")
-          }),
-        { join: true },
+      const context = yield* buildExecution(scope, ({ sessionID: id }) =>
+        Effect.gen(function* () {
+          if (id !== child) return
+          turns++
+          const seq = yield* Bus.latestSequence(database.db, child)
+          yield* seedAssistant(database, child, seq + 1, "Let me inspect the files first.")
+          yield* seedAssistant(database, child, seq + 2, "The inspection found no issues.")
+        }),
       )
       const execution = Context.get(context, SessionExecution.Service)
       yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Narrated child"), {
@@ -1093,7 +933,7 @@ describe("SubagentReport under subagent_join", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, replies(database, child, "Nested child done"), { join: true })
+      const context = yield* buildExecution(scope, replies(database, child, "Nested child done"))
       const execution = Context.get(context, SessionExecution.Service)
       yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Nested inbox"), {
         stopTree: stopTreeFor(jobs, execution),
@@ -1124,25 +964,22 @@ describe("SubagentReport under subagent_join", () => {
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
       let started = false
-      const context = yield* buildExecution(
-        scope,
-        ({ sessionID: id }) =>
-          Effect.gen(function* () {
-            if (id !== child) return
-            if (!started) {
-              started = true
-              yield* jobs.start({
-                id: "sh_join_mode_none",
-                type: "shell",
-                recovery: { kind: "shell", sessionID: child, shellID: "sh_join_mode_none", command: "bun test" },
-                background: true,
-                run: Effect.never,
-              })
-            }
-            const seq = yield* Bus.latestSequence(database.db, child)
-            yield* seedAssistant(database, child, seq + 1, "Woken into owned work")
-          }),
-        { join: true },
+      const context = yield* buildExecution(scope, ({ sessionID: id }) =>
+        Effect.gen(function* () {
+          if (id !== child) return
+          if (!started) {
+            started = true
+            yield* jobs.start({
+              id: "sh_join_mode_none",
+              type: "shell",
+              recovery: { kind: "shell", sessionID: child, shellID: "sh_join_mode_none", command: "bun test" },
+              background: true,
+              run: Effect.never,
+            })
+          }
+          const seq = yield* Bus.latestSequence(database.db, child)
+          yield* seedAssistant(database, child, seq + 1, "Woken into owned work")
+        }),
       )
       const execution = Context.get(context, SessionExecution.Service)
       // A woken, already-reported child has no SubagentJob row (mode: none).
@@ -1237,7 +1074,6 @@ describe("SubagentReport under subagent_join", () => {
         draining: Effect.succeed(new Set()),
         active: Effect.succeed(new Set()),
         isActive: () => Effect.succeed(false),
-        subagentJoinEnabled: () => Effect.succeed(true),
       })
       report.started(child, { startedSeq: 42, boundGeneration: generation })
       const settlement = yield* report.prepare(child, { type: "succeeded" })
@@ -1247,7 +1083,12 @@ describe("SubagentReport under subagent_join", () => {
 
       // Shutdown clear drops in-memory held/period state; the persisted cursor stays on the job row.
       report.clear(child)
-      const afterClear = yield* database.db.select().from(JobTable).where(eq(JobTable.id, child)).all().pipe(Effect.orDie)
+      const afterClear = yield* database.db
+        .select()
+        .from(JobTable)
+        .where(eq(JobTable.id, child))
+        .all()
+        .pipe(Effect.orDie)
       expect((afterClear[0]?.recovery as { afterSeq?: number } | undefined)?.afterSeq).toBe(42)
       yield* jobs.cancel(shell.id, { quiet: true, source: "user" })
       yield* jobs.cancel(child, { quiet: true, source: "user" })
@@ -1297,7 +1138,6 @@ describe("SubagentReport under subagent_join", () => {
         draining: Effect.succeed(new Set()),
         active: Effect.succeed(new Set()),
         isActive: () => Effect.succeed(false),
-        subagentJoinEnabled: () => Effect.succeed(true),
         pending: () =>
           Effect.gen(function* () {
             if (firstPending) {
@@ -1350,7 +1190,6 @@ describe("SubagentReport under subagent_join", () => {
         draining: Effect.succeed(new Set()),
         active: Effect.succeed(new Set()),
         isActive: () => Effect.succeed(false),
-        subagentJoinEnabled: () => Effect.succeed(true),
         pending: (id) => SessionBackground.pendingInbox(database.db, store, id),
       })
       yield* report.restoreHeld(child)
@@ -1450,10 +1289,8 @@ describe("SubagentReport outbox", () => {
       const inbox = yield* SessionInbox.Service
       const parent = sessionID("ses_outbox_parent")
       const child = sessionID("ses_outbox_child")
-      const grandchild = sessionID("ses_outbox_grandchild")
       yield* seedSessions(database, [parent])
       yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Outbox audit" })
-      yield* seedSessions(database, [grandchild], { parent_id: child, agent: "explore", title: "Check logs" })
       yield* seedAssistant(database, child, 100, "Outbox report")
       yield* store.claim(child)
 
@@ -1648,7 +1485,7 @@ function text(item: SessionInbox.Info | undefined) {
 }
 
 /** Builds the local execution layer against the harness services and a stubbed runner. */
-function buildExecution(scope: Scope.Scope, drain: Drain, options?: { readonly join?: boolean }) {
+function buildExecution(scope: Scope.Scope, drain: Drain) {
   return Effect.gen(function* () {
     const database = yield* Database.Service
     const bus = yield* Bus.Service
@@ -1661,14 +1498,13 @@ function buildExecution(scope: Scope.Scope, drain: Drain, options?: { readonly j
         drain: (input) => drain(input).pipe(Effect.as(SessionRunner.DrainResult.Complete())),
       }),
     )
-    const flag = Flag.testLayer([], { overrides: options?.join ? "subagent_join" : "" })
     const locations = Layer.effect(
       LocationServiceMap.Service,
       makeLocationServiceMap(
         () =>
-          // The settlement test only needs the Session runner and flag from the Location graph.
+          // The settlement test only needs the Session runner from the Location graph.
           // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
-          Layer.merge(runner, flag) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>,
+          runner as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>,
       ),
     )
     return yield* Layer.buildWithScope(

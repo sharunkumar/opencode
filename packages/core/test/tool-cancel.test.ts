@@ -37,13 +37,11 @@ const cancelToolNode = makeLocationNode({
   deps: [Tool.node, Job.node, Session.node, Flag.node],
 })
 
-const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Tool.node, Job.node, Database.node, Global.node, cancelToolNode]), [
-    ...toolNodeReplacements(),
-    Session.node.replace(session),
-    flags,
-  ]),
-)
+const it = testEffect(AppNodeBuilder.build(LayerNode.group([Tool.node, Job.node, Database.node, Global.node, cancelToolNode]), [
+  ...toolNodeReplacements(),
+  Session.node.replace(session),
+  flags,
+]))
 
 const call = (ids: string[], target = sessionID) =>
   Effect.gen(function* () {
@@ -202,14 +200,14 @@ const runCancel = (
     yield* register(captured).pipe(
       Effect.provideService(Job.Service, jobs),
       Effect.provideService(Session.Service, sessions),
-      Effect.provide(Flag.testLayer([], { overrides: "full_codemode,subagent_join" })),
+      Effect.provide(Flag.testLayer([], { overrides: "full_codemode" })),
     )
     if (!captured.tool) return yield* Effect.die("cancel tool was not registered")
     const result = (yield* captured.tool.execute({ ids: [...ids] }, { sessionID: parent })) as { output: string }
     return result.output
   })
 
-describe("CancelTool under subagent_join", () => {
+describe("CancelTool", () => {
   itJoin.effect("cancels an idle held subagent through stopTree even without active execution", () =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service

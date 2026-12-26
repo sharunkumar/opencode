@@ -225,6 +225,18 @@ export const reservedGlobals = (mode: Mode): ReadonlyArray<string> => [
   ...runExtensions(mode).flatMap((ext) => Object.keys(ext.globals)),
 ]
 
+// CodeMode.warmup memoizes one process-wide promise on a scratch interpreter, so concurrent callers share it;
+// `warmed` skips the Effect/Promise wrapper once that first run finishes.
+let warmed = false
+const warmup = CodeMode.warmup.pipe(
+  Effect.ignoreCause,
+  Effect.andThen(
+    Effect.sync(() => {
+      warmed = true
+    }),
+  ),
+)
+
 const executionServices = (
   context: ToolContext,
   permission: Permission.Interface,
@@ -236,7 +248,10 @@ const executionServices = (
 ) =>
   Effect.map(Effect.abortSignal, (signal) =>
     Context.add(
-      Context.merge((mode.full && services) || Context.empty(), api ?? Context.empty()),
+      Context.merge(
+        (mode.full && services) || Context.empty(),
+        api ?? Context.make(CodeModeApi.Service, CodeModeApi.unavailable),
+      ),
       CodeModeAgents.Service,
       (mode.agents && agents) || CodeModeAgents.unavailable,
     ).pipe(
@@ -999,8 +1014,9 @@ export const create = (options: {
           ? yield* read({ store: store.value, runID, context, cancel: cancelSaved })
           : Option.some(known)
       if (Option.isNone(saved)) return yield* lost(runID)
-      // The read above yields, so another wait for this run may have resumed it first. Join that run instead of
-      // launching a second copy of the script.
+      if (!warmed) yield* warmup
+      // The read and warmup above yield, so another wait for this run may have resumed it first. Join that run instead
+      // of launching a second copy of the script.
       const resumed = runs.get(runID)
       if (resumed?.status === "live" && resumed.sessionID === context.sessionID)
         return yield* join(runID, resumed, data)
@@ -1057,6 +1073,7 @@ export const create = (options: {
         const blocks = CodeModeInputBlocks.parse(code)
         if (!blocks.ok) return { runID, failed: formatResult({ ok: false, error: blocks.error, toolCalls: [] }, []) }
         if (options.mode.full && options.mode.repl === true && options.repl !== undefined) {
+          if (!warmed) yield* warmup
           yield* launch(
             runID,
             context,
@@ -1079,6 +1096,7 @@ export const create = (options: {
         }
         const program = prepareSource(blocks)
         if (!program.ok) return { runID, failed: formatResult({ ok: false, error: program.error, toolCalls: [] }, []) }
+        if (!warmed) yield* warmup
         yield* launch(
           runID,
           context,
@@ -1363,6 +1381,7 @@ export const check = (
       extensions: runExtensions(input.mode),
     })
     .pipe(
+      (program) => (warmed ? program : Effect.andThen(warmup, program)),
       Effect.provideService(Run, {
         executeTool: (name, tool, input) => executeTool(name, tool, input).pipe(Effect.map(resultValue)),
         durable: phases,
@@ -1596,7 +1615,7 @@ function ranCalls(calls: ReadonlyArray<ExecuteCall>) {
   if (ran.length === 0) return []
   return [
     "",
-    "Tool calls that already ran; a failed script doesn't undo them:",
+    "The following tool calls already ran before the script failed:",
     ...(ran.length > RAN_CALLS_SHOWN ? [`- … ${ran.length - RAN_CALLS_SHOWN} earlier calls`] : []),
     ...ran
       .slice(-RAN_CALLS_SHOWN)
