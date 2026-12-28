@@ -1,5 +1,6 @@
 import { createMemo } from "solid-js"
 import { useRenderer } from "@opentui/solid"
+import type { DialogContext } from "../../ui/dialog"
 import { useData } from "../../context/data"
 import { DialogSelect, type DialogSelectOption } from "../../ui/dialog-select"
 import { useClipboard } from "../../context/clipboard"
@@ -25,66 +26,86 @@ export function DialogMessage(props: { messageID: string; sessionID: string; jum
     onSelect: (dialog) => dialog.clear(),
   }
 
+  const pendingFiles = () => {
+    const current = data.session.get(props.sessionID)?.revert
+    return Boolean(current?.snapshot && current.files?.length)
+  }
+
+  function revert(dialog: DialogContext, files: boolean) {
+    const value = message()
+    const { sessionID, messageID } = props
+    // The composer changes only once the revert is staged, so a failed revert leaves the draft alone.
+    void (async () => {
+      const restored = value?.type === "user" ? await restorePrompt(value) : undefined
+      await client.api.session.revert.stage(files ? { sessionID, messageID, files: true } : { sessionID, messageID })
+      if (restored) appendToSessionPrompt(sessionID, restored, renderer.widthMethod)
+    })().catch((error) => toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }))
+    dialog.clear()
+  }
+
   return (
-    <DialogSelect
-      title="Message Actions"
-      searchInTitle
-      titlePlaceholder="Search actions"
-      options={[
-        ...(props.jump ? [jumpOption] : []),
-        {
-          title: "Revert",
-          value: "session.revert",
-          description: "undo messages and file changes",
-          onSelect: (dialog) => {
-            const value = message()
-            const { sessionID, messageID } = props
-            // The composer changes only once the revert is staged, so a failed revert leaves the draft alone.
-            void (async () => {
-              const restored = value?.type === "user" ? await restorePrompt(value) : undefined
-              await client.api.session.revert.stage({ sessionID, messageID })
-              if (restored) appendToSessionPrompt(sessionID, restored, renderer.widthMethod)
-            })().catch((error) => toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }))
+  <DialogSelect
+    title="Message Actions"
+    searchInTitle
+    titlePlaceholder="Search actions"
+    options={[
+      ...(props.jump ? [jumpOption] : []),
+      {
+        title: "Revert",
+        value: "session.revert",
+        description: pendingFiles() ? "file revert pending" : "undo messages only",
+        onSelect: (dialog) => {
+          if (!pendingFiles()) return revert(dialog, false)
+          dialog.clear()
+          toast.show({
+            variant: "warning",
+            message: "Replacing the pending revert would restore files. Send a message or run /redo first.",
+          })
+        },
+      },
+      {
+        title: "Revert (with files)",
+        value: "session.revert.with-files",
+        description: "undo messages and file changes",
+        onSelect: (dialog) => revert(dialog, true),
+      },
+      {
+        title: "Copy",
+        value: "message.copy",
+        description: "message text to clipboard",
+        onSelect: async (dialog) => {
+          const value = message()
+          if (!value) return
+          const text =
+            value.type === "user"
+              ? value.text
+              : value.type === "assistant"
+                ? value.content
+                    .filter((content) => content.type === "text")
+                    .map((content) => content.text)
+                    .join("\n")
+                : "text" in value
+                  ? value.text
+                  : ""
+          try {
+            await clipboard.write(text)
             dialog.clear()
-          },
+          } catch (error) {
+            toast.error(error)
+          }
         },
-        {
-          title: "Copy",
-          value: "message.copy",
-          description: "message text to clipboard",
-          onSelect: async (dialog) => {
-            const value = message()
-            if (!value) return
-            const text =
-              value.type === "user"
-                ? value.text
-                : value.type === "assistant"
-                  ? value.content
-                      .filter((content) => content.type === "text")
-                      .map((content) => content.text)
-                      .join("\n")
-                  : "text" in value
-                    ? value.text
-                    : ""
-            try {
-              await clipboard.write(text)
-              dialog.clear()
-            } catch (error) {
-              toast.error(error)
-            }
-          },
+      },
+      {
+        title: "Fork",
+        value: "session.fork",
+        description: "create a new session",
+        onSelect: (dialog) => {
+          const value = message()
+          if (!value || value.type !== "user") return
+          dialog.replace(() => <DialogFork sessionID={props.sessionID} messageID={props.messageID} />)
         },
-        {
-          title: "Fork",
-          value: "session.fork",
-          description: "create a new session",
-          onSelect: (dialog) => {
-            const value = message()
-            if (!value || value.type !== "user") return
-            dialog.replace(() => <DialogFork sessionID={props.sessionID} messageID={props.messageID} />)
-          },
-        },
-      ]}
-    />
-  )
+      },
+    ]}
+  />
+)
 }

@@ -36,8 +36,7 @@ export const backgrounded = (id: string) => `Script ${id} is still running; its 
 export const noticeID = (runID: string) => SessionMessage.ID.make(`msg_${runID.replace(/^cmr?_/, "")}`)
 
 // How long a call waited before its script moved to the background, as its receipt says it.
-const waited = (timeout: number) =>
-  timeout % 60_000 === 0 ? `${timeout / 60_000} minute${timeout === 60_000 ? "" : "s"}` : `${timeout / 1000} seconds`
+const waited = (timeout: number) => CodeModeTool.formatTimeout(timeout)
 type Execute = (context: Tool.Context) => Effect.Effect<Tool.NormalizedResult, Tool.Error>
 /** The execute call's own `timeout` and `background` inputs, which only exist with `full_codemode`. */
 export type Options = { readonly timeout?: number; readonly background?: boolean }
@@ -307,9 +306,11 @@ export const make = Effect.fnUntraced(function* (
         })
         const status = options?.background
           ? `Script ${id} started in the background.`
-          : options?.timeout === undefined
-            ? backgrounded(id)
-            : `Script ${id} is still running after ${waited(options.timeout)} and moved to the background.`
+          : Option.isSome(blocked)
+            ? `Script ${id} was moved to the background.`
+            : options?.timeout === undefined
+              ? backgrounded(id)
+              : `Script ${id} is still running after ${waited(options.timeout)} and moved to the background.`
         const text = `${status} You'll be notified when it finishes. Don't poll, sleep, or run it again.`
         return {
           content: [{ type: "text" as const, text }],

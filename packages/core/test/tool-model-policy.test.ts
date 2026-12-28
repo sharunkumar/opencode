@@ -49,11 +49,16 @@ const policy = (model: Model.Info | undefined, websearch = true, fullCodeMode = 
 }
 
 describe("modelTools", () => {
+  test("offers handoff only in a /btw side thread", () => {
+    expect(modelTools({ websearch: true, fullCodeMode: false }).hidden.has("handoff")).toBe(true)
+    expect(modelTools({ websearch: true, fullCodeMode: false, side: true }).hidden.has("handoff")).toBe(false)
+  })
+
   test("gives GPT-5+ patch and leaves file tools, shell, and websearch in Code Mode when fullCodeMode is on", () => {
     for (const model of [makeModel("openai", "gpt-5"), makeModel("azure", "dep", { modelID: Model.ID.make("gpt-6") })])
       expect(policy(model)).toEqual({
         direct: ["shell"],
-        hidden: ["edit", "write"],
+        hidden: ["edit", "handoff", "write"],
       })
   })
 
@@ -65,7 +70,7 @@ describe("modelTools", () => {
     ])
       expect(policy(model)).toEqual({
         direct: ["shell"],
-        hidden: ["patch"],
+        hidden: ["handoff", "patch"],
       })
   })
 
@@ -79,26 +84,29 @@ describe("modelTools", () => {
     ])
       expect(policy(model)).toEqual({
         direct: ["shell"],
-        hidden: ["patch"],
+        hidden: ["handoff", "patch"],
       })
   })
 
   test("applies patch and websearch rules when fullCodeMode is off", () => {
-    expect(policy(makeModel("openai", "gpt-5"), true, false)).toEqual({ direct: [], hidden: ["edit", "write"] })
+    expect(policy(makeModel("openai", "gpt-5"), true, false)).toEqual({
+      direct: [],
+      hidden: ["edit", "handoff", "write"],
+    })
     expect(policy(makeModel("claude-agent", "opus"), false, false)).toEqual({
       direct: [],
-      hidden: ["patch", "websearch"],
+      hidden: ["handoff", "patch", "websearch"],
     })
   })
 
   test("handles absent models when fullCodeMode is on, hiding websearch when unavailable", () => {
     expect(policy(undefined, true, true)).toEqual({
       direct: ["shell"],
-      hidden: [],
+      hidden: ["handoff"],
     })
     expect(policy(undefined, false, true)).toEqual({
       direct: ["shell"],
-      hidden: ["websearch"],
+      hidden: ["handoff", "websearch"],
     })
   })
 })

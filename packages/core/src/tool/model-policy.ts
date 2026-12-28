@@ -9,8 +9,11 @@ export function modelTools(input: {
   readonly model?: Model.Info
   readonly websearch: boolean
   readonly fullCodeMode: boolean
+  /** A /btw side thread, the only place handoff works. */
+  readonly side?: boolean
 }): ModelTools {
   const hidden = new Set<string>()
+  if (!input.side) hidden.add("handoff")
   if (!input.websearch) hidden.add("websearch")
 
   // GPT-5+ edits with patch; every other model edits with edit and write.
