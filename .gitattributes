@@ -29,3 +29,20 @@ packages/core/test/fixtures/pdf/*.pdf binary
 # OpenCode (Rune) vendored font license and PGO profiles.
 packages/desktop/apps/desktop/assets/fonts/IBMPlexMono-LICENSE.txt -text
 packages/desktop/apps/desktop/pgo/*.profdata binary
+
+# Fork: generated protocol/client/cli-rs files always regenerate via `make generate`; take upstream during merges.
+packages/protocol/openapi.json merge=opencode-generated
+packages/core/src/plugin/skill/opencode/api/** merge=opencode-generated
+packages/client/src/promise/generated/** merge=opencode-generated
+packages/client/src/effect/generated/** merge=opencode-generated
+packages/client/src/effect/api/** merge=opencode-generated
+packages/cli-rs/crates/api-types/src/types.rs merge=opencode-generated
+packages/cli-rs/crates/api/src/generated/** merge=opencode-generated
+packages/cli-rs/crates/local/src/generated/** merge=opencode-generated
+packages/cli-rs/crates/plugin/src/operations.json merge=opencode-generated
+packages/cli-rs/crates/plugin/src/pipe/compat.js linguist-generated merge=opencode-generated
+packages/cli-rs/crates/plugin/src/script/opencode-plugin.d.ts linguist-generated merge=opencode-generated
+services/site/public/openapi.json linguist-generated merge=opencode-generated
+services/site/public/docs/openapi.json linguist-generated merge=opencode-generated
+services/site/public/config.json linguist-generated merge=opencode-generated
+services/site/public/v2/cli.json linguist-generated merge=opencode-generated

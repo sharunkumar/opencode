@@ -31,9 +31,9 @@ The fork CI workflow checks pull requests and pushes to `dev`. On a push to `dev
 - `make tests` runs the fork's test suite.
 - `make git-setup` registers the custom git merge drivers.
 
-## Migration Merge Drivers
+## Merge Drivers
 
-Custom git merge drivers automatically resolve migration registry and schema snapshot conflicts when upstream adds a migration alongside the fork's migrations. Run `make git-setup` once in each clone.
+Custom git merge drivers automatically resolve migration registry, schema snapshot, and generated protocol/client/Rust-host conflicts during upstream merges (regenerated afterward via `make generate`). Run `make git-setup` once in each clone.
 
 ## Interrupt-and-Submit Keybind (`prompt_interrupt_submit`)
 

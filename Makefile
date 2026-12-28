@@ -5,12 +5,14 @@ BUN := mise exec -- bun
 install-deps: git-setup
 	$(BUN) install
 
-# Merge drivers for the generated migration files named in .gitattributes.
+# Merge drivers for the generated files named in .gitattributes.
 git-setup:
 	git config merge.opencode-migration-registry.name "opencode migration registry"
 	git config merge.opencode-migration-registry.driver "$(BUN) packages/core/script/merge-driver.ts registry %O %A %B"
 	git config merge.opencode-schema-snapshot.name "opencode schema snapshot"
 	git config merge.opencode-schema-snapshot.driver "$(BUN) packages/core/script/merge-driver.ts snapshot %O %A %B"
+	git config merge.opencode-generated.name "opencode generated files (take theirs, then run make generate)"
+	git config merge.opencode-generated.driver "cp %B %A"
 
 FORK_REPO := sharunkumar/opencode
 KEPT_WORKFLOWS := ci
