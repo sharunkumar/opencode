@@ -23,7 +23,8 @@ export const makeJob = Effect.gen(function* () {
       }
     }),
     cancel: Effect.fn("JobHandler.cancel")(function* (id: string, query: CancelQuery) {
-      yield* jobs.cancel(id, { source: "user", quiet: Boolean(query.quiet) })
+      const info = yield* jobs.cancel(id, { source: "user", quiet: Boolean(query.quiet) })
+      if (info?.type === "subagent") yield* sessions.interrupt(id as Session.ID).pipe(Effect.ignore)
     }),
   }
 })

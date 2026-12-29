@@ -12,7 +12,7 @@ import { Locale } from "../../../util/locale"
 import { Keymap } from "../../../context/keymap"
 import { useComposerTab } from "./context"
 import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
-import { ownedJobs, sessionFamily } from "../../../util/session"
+import { descendantSessionIDs, ownedJobs, sessionFamily } from "../../../util/session"
 
 interface SubagentEntry {
   sessionID: string
@@ -21,9 +21,14 @@ interface SubagentEntry {
   status: string
   // Running jobs in its tree. A subagent stays active while any of them runs.
   jobs: string[]
+  // Whether any descendant session in its subtree is currently running.
+  hasRunningChild: boolean
   current: boolean
   prefix: string
 }
+
+const isEntryActive = (entry: SubagentEntry) =>
+  entry.status === "running" || entry.hasRunningChild || entry.jobs.length > 0
 
 const subagentTabMoney = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
 
@@ -46,8 +51,9 @@ export function SubagentsTab(props: { sessionID: string }) {
     const current = session()
     if (!current) return []
 
+    const allSessions = data.session.list()
     const jobs = data.job.list(data.session.root(current.id))
-    const result = sessionFamily<SessionInfo>(data.session.list(), current.id).map(
+    const result = sessionFamily<SessionInfo>(allSessions, current.id).map(
       ({ session, prefix }): SubagentEntry => {
         const title = withTimestampedFallback(session)
         const agentMatch = title.match(/@(\w+) subagent/)
@@ -61,13 +67,16 @@ export function SubagentsTab(props: { sessionID: string }) {
           title: agentMatch ? title.replace(agentMatch[0], "").trim() || title : title,
           status: data.session.status(session.id),
           jobs: ownedJobs(jobs, session.id, (id) => data.session.get(id)?.parentID).map((job) => job.id),
+          hasRunningChild: descendantSessionIDs(allSessions, session.id).some(
+            (id) => data.session.status(id) === "running",
+          ),
           current: session.id === props.sessionID,
           prefix,
         }
       },
     )
 
-    return result.filter((entry) => filter.active === (entry.status === "running" || entry.jobs.length > 0))
+    return result.filter((entry) => filter.active === isEntryActive(entry))
   })
 
   let selectedSessionID = ""
@@ -128,7 +137,7 @@ export function SubagentsTab(props: { sessionID: string }) {
       hints: () => {
         const entry = selectedEntry()
         return [
-          ...(entry && (entry.status === "running" || entry.jobs.length > 0)
+          ...(entry && isEntryActive(entry)
             ? [{ label: "interrupt", shortcut: shortcuts.get("composer.subagent.interrupt") ?? "" }]
             : []),
           {
@@ -195,7 +204,7 @@ export function SubagentsTab(props: { sessionID: string }) {
         run() {
           const entry = selectedEntry()
           if (!entry) return
-          if (entry.status === "running") void client.api.session.interrupt({ sessionID: entry.sessionID })
+          if (isEntryActive(entry)) void client.api.session.interrupt({ sessionID: entry.sessionID })
           entry.jobs.forEach((id) => void client.api.experimental.job.cancel({ id }))
         },
       },

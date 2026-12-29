@@ -6,7 +6,10 @@ import type { Job } from "../job.js"
 import type { Session } from "../session.js"
 import type { SessionSchema } from "./schema.js"
 
-export const make = (sessions: Session.Interface, jobs: Job.Interface) => {
+export const make = (
+  sessions: Pick<Session.Interface, "inbox" | "cancelInbox" | "list" | "interrupt" | "wait" | "active">,
+  jobs: Job.Interface,
+) => {
   const cancelPendingInbox = (sessionID: SessionSchema.ID) =>
     Effect.gen(function* () {
       const pending = yield* sessions.inbox(sessionID).pipe(Effect.orElseSucceed(() => []))

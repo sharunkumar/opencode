@@ -45,6 +45,29 @@ export function sessionFamily<T extends SessionNode>(sessions: readonly T[], ses
   return walk(root(current).id, [])
 }
 
+export function descendantSessionIDs<T extends SessionNode>(sessions: readonly T[], sessionID: string): string[] {
+  const children = new Map<string, string[]>()
+  sessions.forEach((session) => {
+    if (!session.parentID) return
+    const group = children.get(session.parentID)
+    if (group) group.push(session.id)
+    else children.set(session.parentID, [session.id])
+  })
+  const result: string[] = []
+  const seen = new Set<string>([sessionID])
+  const queue = [sessionID]
+  while (queue.length > 0) {
+    const current = queue.shift()!
+    for (const child of children.get(current) ?? []) {
+      if (seen.has(child)) continue
+      seen.add(child)
+      result.push(child)
+      queue.push(child)
+    }
+  }
+  return result
+}
+
 export function contextUsage(
   messages: ReadonlyArray<SessionMessageInfo>,
   models: ReadonlyArray<ModelInfo> | undefined,

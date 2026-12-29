@@ -1,6 +1,6 @@
 import type { JobInfo, SessionMessageInfo } from "@opencode/client"
 import { describe, expect, test } from "bun:test"
-import { jobLabel, jobProgress, listedJobs, sessionFamily, ownedJobs, scriptLabel } from "../../src/util/session"
+import { descendantSessionIDs, jobLabel, jobProgress, listedJobs, sessionFamily, ownedJobs, scriptLabel } from "../../src/util/session"
 
 describe("util.session", () => {
   test("flattens nested subagents from any session in the family", () => {
@@ -32,6 +32,20 @@ describe("util.session", () => {
     ]
 
     expect(sessionFamily(sessions, "late").map((row) => row.session.id)).toEqual(["early", "late"])
+  })
+
+  test("lists all descendant session IDs across nested levels without cycles", () => {
+    const sessions = [
+      { id: "root" },
+      { id: "agg-1", parentID: "root" },
+      { id: "leaf-1", parentID: "agg-1" },
+      { id: "leaf-2", parentID: "agg-1" },
+      { id: "deep", parentID: "leaf-1" },
+      { id: "agg-2", parentID: "root" },
+    ]
+    expect(descendantSessionIDs(sessions, "root")).toEqual(["agg-1", "agg-2", "leaf-1", "leaf-2", "deep"])
+    expect(descendantSessionIDs(sessions, "agg-1")).toEqual(["leaf-1", "leaf-2", "deep"])
+    expect(descendantSessionIDs(sessions, "agg-2")).toEqual([])
   })
 })
 

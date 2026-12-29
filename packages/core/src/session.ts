@@ -49,8 +49,10 @@ import {
 } from "./session/error.js"
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { CodeModeAgents } from "./codemode/agents.js"
 import { CodeModeRepl } from "./codemode/repl.js"
 import { SessionEvent } from "./session/event.js"
+import { SessionStopTree } from "./session/stop-tree.js"
 import { SessionInbox } from "./session/inbox.js"
 import { InstructionState } from "./session/instruction-state.js"
 import { SessionGenerate } from "./session/generate.js"
@@ -351,6 +353,26 @@ const layer = Layer.effect(
       }).pipe(Effect.orElseSucceed(() => false))
     const isDurableSessionEvent = (item: Bus.LogItem): item is SessionEvent.DurableEvent =>
       Object.hasOwn(SessionEvent.Durable.cases, item.type)
+
+    // Uses the raw single-session interrupt so recursive child stopping never re-enters Service.interrupt.
+    const { stopTree: stopChildTree } = SessionStopTree.make(
+      {
+        inbox: sessions.operations.inbox,
+        cancelInbox: (input) => sessions.operations.cancelInbox(input.sessionID, input.inboxID),
+        list: (input) =>
+          store
+            .list({ parentID: input?.parentID, limit: input?.limit })
+            .pipe(Effect.map((data) => ({ data, cursor: {} }))),
+        interrupt: sessions.operations.interrupt,
+        wait: sessions.operations.wait,
+        active: execution.active,
+      },
+      jobs,
+    )
+    const stopChildren = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      const children = yield* store.list({ parentID: sessionID })
+      yield* Effect.forEach(children, (child) => stopChildTree(child.id), { concurrency: "unbounded", discard: true })
+    })
 
     const fork = Effect.fn("Session.fork")(function* (input: ForkInput, side = false) {
       const parent = yield* sessions.operations.get(input.sessionID)
@@ -664,7 +686,26 @@ const layer = Layer.effect(
       }),
       resume: sessions.operations.resume,
       synthetic: (input) => sessions.operations.synthetic(input.sessionID, input),
-      interrupt: sessions.operations.interrupt,
+      interrupt: Effect.fn("Session.interrupt")(function* (sessionID, options) {
+        if (CodeModeAgents.isStopping(sessionID)) return yield* sessions.operations.interrupt(sessionID, options)
+        const interrupted = yield* sessions.operations.interrupt(sessionID, options)
+        let childrenStopped = false
+        const stopOnce = Effect.suspend(() => {
+          childrenStopped = true
+          return stopChildren(sessionID)
+        })
+        if (!interrupted) {
+          const job = yield* jobs.get(sessionID)
+          if (job?.status === "running" && job.type === "subagent") {
+            yield* jobs.cancel(sessionID, { source: "user" })
+          }
+          if (execution.cancelIdleSubagent) {
+            yield* execution.cancelIdleSubagent(sessionID, stopOnce, { report: true })
+          }
+        }
+        if (!childrenStopped) yield* stopChildren(sessionID)
+        return interrupted
+      }),
       revert: {
         stage: (input) =>
           sessions.operations.revert.stage(input.sessionID, {

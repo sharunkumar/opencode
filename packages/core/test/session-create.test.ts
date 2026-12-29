@@ -24,6 +24,7 @@ import { Provider } from "@opencode/core/provider"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { Automation } from "@opencode/schema/automation"
 import { AutomationTable } from "@opencode/core/automation/sql"
+import { Job } from "@opencode/core/job"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
@@ -1782,6 +1783,106 @@ describe("SessionTransfer", () => {
       expect(yield* session.messages({ sessionID, order: "asc" })).toMatchObject(
         messages.map((message) => ({ id: message.id, content: message.content })),
       )
+    }),
+  )
+
+  testEffect(Layer.empty).effect("interrupts descendant sessions and cancels their jobs recursively", () =>
+    Effect.gen(function* () {
+      const running = new Set<Session.ID>()
+      const interrupted: Session.ID[] = []
+      const idleCancelled: Session.ID[] = []
+      const trackingExecution = Layer.succeed(
+        SessionExecution.Service,
+        SessionExecution.Service.of({
+          active: Effect.sync(() => new Set(running)),
+          isActive: (id) => Effect.sync(() => running.has(id)),
+          interrupt: (id) =>
+            Effect.sync(() => {
+              interrupted.push(id)
+              return running.delete(id)
+            }),
+          resume: () => Effect.void,
+          wake: () => Effect.void,
+          poke: () => Effect.void,
+          awaitIdle: () => Effect.void,
+          cancelIdleSubagent: (id, stop) =>
+            Effect.gen(function* () {
+              idleCancelled.push(id)
+              yield* stop
+            }),
+        }),
+      )
+      const layer = AppNodeBuilder.build(
+        LayerNode.group([
+          Database.node,
+          Bus.node,
+          Job.node,
+          SessionProjector.node,
+          SessionStore.node,
+          SessionInbox.node,
+          Session.node,
+        ]),
+        [
+          Bus.node.replace(Bus.configured({ persist: true })),
+          Project.node.replace(globalProjectNode),
+          LocationServiceMap.node.replace(promptLocationNode),
+          SessionExecution.node.replace(trackingExecution),
+          Environments.node.replace(
+            Layer.mock(Environments.Service, { availability: () => Effect.succeed({ _tag: "Cold" }) }),
+          ),
+        ],
+      )
+
+      yield* Effect.gen(function* () {
+        const session = yield* Session.Service
+        const jobs = yield* Job.Service
+        const parent = yield* session.create({ location, title: "parent" })
+        const agg = yield* session.create({ parentID: parent.id, title: "aggregator" })
+        const leaf1 = yield* session.create({ parentID: agg.id, title: "leaf-1" })
+        const leaf2 = yield* session.create({ parentID: agg.id, title: "leaf-2" })
+
+        const shell = yield* jobs.start({
+          id: "sh_leaf1_bg",
+          type: "shell",
+          recovery: { kind: "shell", sessionID: leaf1.id, shellID: "sh_leaf1_bg", command: "sleep 60" },
+          background: true,
+          run: Effect.never,
+        })
+        const heldJob = yield* jobs.start({
+          id: agg.id,
+          type: "subagent",
+          recovery: {
+            kind: "subagent",
+            parentSessionID: parent.id,
+            childSessionID: agg.id,
+            agent: "subagent",
+            description: "aggregator",
+          },
+          background: true,
+          held: true,
+          run: jobs.awaitHeld(agg.id).pipe(Effect.as("")),
+        })
+
+        // Idle held aggregator with running API-created grandchildren (no subagent job rows on leaves).
+        running.add(leaf1.id)
+        running.add(leaf2.id)
+        expect(yield* session.interrupt(agg.id)).toBe(false)
+        expect(idleCancelled).toContain(agg.id)
+        expect(interrupted).toContain(leaf1.id)
+        expect(interrupted).toContain(leaf2.id)
+        expect(running.size).toBe(0)
+        expect((yield* jobs.get(heldJob.id))?.status).toBe("cancelled")
+        expect(yield* jobs.get(shell.id)).toBeUndefined()
+
+        // Active parent interrupts itself and every running child and grandchild.
+        interrupted.length = 0
+        running.add(parent.id)
+        running.add(agg.id)
+        running.add(leaf1.id)
+        expect(yield* session.interrupt(parent.id)).toBe(true)
+        expect(interrupted).toEqual(expect.arrayContaining([parent.id, agg.id, leaf1.id, leaf2.id]))
+        expect(running.size).toBe(0)
+      }).pipe(Effect.provide(layer))
     }),
   )
 })
