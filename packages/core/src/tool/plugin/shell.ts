@@ -49,11 +49,11 @@ const OS =
 const description = (shell?: string, codeMode = false) =>
   [
     "Execute a shell command and return its output.",
+    ...(codeMode ? ["Each call runs in its own process; calls started together in `Promise.allSettled` run concurrently."] : []),
     ...(shell ? [`Commands run on ${OS} using ${shell}.`] : []),
     "Quote file paths containing spaces or special characters.",
     "Prefer dedicated tools over shell commands when possible.",
     "When output is large, the full result is saved to a file and a truncated preview is returned.",
-    "Rely on automatic truncation unless filtering the output is more useful.",
     // Code Mode has no background parameter.
     ...(codeMode
       ? ["Commands have no timeout unless one is set; a command still running after its timeout is stopped and the call throws."]

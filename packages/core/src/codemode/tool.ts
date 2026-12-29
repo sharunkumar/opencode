@@ -264,7 +264,12 @@ const executionServices = (
   Effect.map(Effect.abortSignal, (signal) =>
     Context.add(
       Context.merge(
-        (mode.full && services) || Context.empty(),
+        // Plain Code Mode still exposes opencode:// fetch, which checks external_directory via FileAccess.
+        mode.full
+          ? (services ?? Context.empty())
+          : services && api
+            ? Context.pick(FileAccess.Service)(services)
+            : Context.empty(),
         api ?? Context.make(CodeModeApi.Service, CodeModeApi.unavailable),
       ),
       CodeModeAgents.Service,
@@ -281,6 +286,7 @@ const executionServices = (
   )
 
 export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
+export const MAX_TIMEOUT_MS = 10 * 60 * 1_000
 
 /** Formats an `execute` foreground wait in milliseconds for tool copy and background receipts. */
 export const formatTimeout = (ms: number) =>
@@ -308,7 +314,9 @@ const description = (full: boolean, repl: boolean, fetch: boolean) =>
         : "HTTP `fetch` is denied by permission policy. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`.",
     'Inside `execute`, call only tools listed in the Code Mode catalog instructions or returned by `search`, via `tools` with their exact paths and signatures; ignore tools shown outside that catalog, which this runtime lacks. Don\'t infer or normalize names; keep bracket notation like `tools.<namespace>["tool-name"](input)`.',
     "Prefer an explicit `return`; if omitted, the final top-level expression becomes the result.",
-    "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
+    full
+      ? "Await every call whose completion matters; pending calls are interrupted when the script ends. Minimize turns: batch all independent calls you already need in one `Promise.allSettled` (all tool calls run concurrently), and chain ready edits with their check in the same script. Do not spend a separate call on each command or edit."
+      : "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
     ...(full
       ? [
           "Scripts have no timeout unless one is set; a script still running after its timeout moves to the background and keeps going; `background: true` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.",
