@@ -689,6 +689,8 @@ const layer = Layer.effect(
       interrupt: Effect.fn("Session.interrupt")(function* (sessionID, options) {
         if (CodeModeAgents.isStopping(sessionID)) return yield* sessions.operations.interrupt(sessionID, options)
         const interrupted = yield* sessions.operations.interrupt(sessionID, options)
+        // Only subagent interrupts cascade into child trees; main-thread interrupts leave background subagents running.
+        if ((yield* store.get(sessionID))?.parentID === undefined) return interrupted
         let childrenStopped = false
         const stopOnce = Effect.suspend(() => {
           childrenStopped = true

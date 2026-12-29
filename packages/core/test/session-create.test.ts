@@ -1874,14 +1874,24 @@ describe("SessionTransfer", () => {
         expect((yield* jobs.get(heldJob.id))?.status).toBe("cancelled")
         expect(yield* jobs.get(shell.id)).toBeUndefined()
 
-        // Active parent interrupts itself and every running child and grandchild.
+        // Active subagent interrupts itself and every running child and grandchild.
+        const deep = yield* session.create({ parentID: leaf1.id, title: "deep" })
+        interrupted.length = 0
+        running.add(agg.id)
+        running.add(leaf1.id)
+        running.add(deep.id)
+        expect(yield* session.interrupt(agg.id)).toBe(true)
+        expect(interrupted).toEqual(expect.arrayContaining([agg.id, leaf1.id, leaf2.id, deep.id]))
+        expect(running.size).toBe(0)
+
+        // Interrupting a main thread stops only itself and leaves background subagents running.
         interrupted.length = 0
         running.add(parent.id)
         running.add(agg.id)
         running.add(leaf1.id)
         expect(yield* session.interrupt(parent.id)).toBe(true)
-        expect(interrupted).toEqual(expect.arrayContaining([parent.id, agg.id, leaf1.id, leaf2.id]))
-        expect(running.size).toBe(0)
+        expect(interrupted).toEqual([parent.id])
+        expect([...running]).toEqual([agg.id, leaf1.id])
       }).pipe(Effect.provide(layer))
     }),
   )

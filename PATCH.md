@@ -185,9 +185,9 @@ The plugins `custom.context` and `custom.sidebar.context` (TUI) list the instruc
 
 The plugins `custom.pull-requests` and `custom.sidebar.pull-requests` (TUI) track pull requests linked in a session as `owner/repo#n` (with per-session add/remove support via `opencode.pull_requests` or the UI) and look up their status via `gh`. Status tabs (icon and label, single-select) group open + draft under Active and merged + closed under Done. Click an entry to open a PR preview modal showing its description, unresolved review threads, file diffs, and an on-demand CI checks view (`c`). The plugin option `hosts` adds enterprise hosts.
 
-## Recursive Session Interrupt
+## Recursive Subagent Interrupt
 
-Interrupting a session from any source (Escape, `ctrl+d`, `/undo`, or the interrupt API) recursively stops its child subagent sessions and their background jobs.
+Interrupting a subagent from any source (`ctrl+d`, Escape, job cancel, or the interrupt API) recursively stops its child subagent sessions and their background jobs; interrupting a main thread leaves its background subagents running.
 
 ## Cancel Tool
 
