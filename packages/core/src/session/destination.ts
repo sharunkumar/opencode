@@ -49,7 +49,7 @@ const layer = Layer.effect(
       const info = yield* fs.stat(resolved).pipe(Effect.orElseSucceed(() => undefined))
       if (!info) return yield* new DestinationNotFoundError({ directory: resolved })
       if (info.type !== "Directory") return yield* new DestinationNotDirectoryError({ directory: resolved })
-      return resolved
+      return AbsolutePath.make(yield* fs.resolve(resolved))
     })
 
     return Service.of({

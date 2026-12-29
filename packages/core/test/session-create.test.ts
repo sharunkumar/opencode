@@ -564,10 +564,16 @@ describe("Session.create", () => {
         const root = AbsolutePath.make(directory)
         const created = yield* session.create({ location })
 
-        expect(yield* session.addRoot({ sessionID: created.id, directory })).toBe(root)
-        yield* session.addRoot({ sessionID: created.id, directory })
-        yield* session.addRoot({ sessionID: created.id, directory: location.directory })
-        expect((yield* session.get(created.id)).roots).toEqual([root])
+        const alias = path.join(path.dirname(directory), `${path.basename(directory)}-link`)
+        yield* Effect.promise(() => fs.symlink(directory, alias))
+        try {
+          expect(yield* session.addRoot({ sessionID: created.id, directory: alias })).toBe(root)
+          expect(yield* session.addRoot({ sessionID: created.id, directory })).toBe(root)
+          yield* session.addRoot({ sessionID: created.id, directory: location.directory })
+          expect((yield* session.get(created.id)).roots).toEqual([root])
+        } finally {
+          yield* Effect.promise(() => fs.rm(alias, { force: true }))
+        }
         expect((yield* session.create({ parentID: created.id })).roots).toEqual([root])
 
         yield* session.prompt({ sessionID: created.id, text: "Fork context", resume: false })

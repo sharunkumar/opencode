@@ -626,16 +626,29 @@ const layer = Layer.effect(
           from: session.location.directory,
           directory: input.directory,
         })
+        const locationDir = AbsolutePath.make(yield* fs.resolve(session.location.directory))
+        if (directory === locationDir) return directory
+        for (const existing of session.roots ?? []) {
+          if (existing === directory || (yield* fs.resolve(existing)) === directory) return existing
+        }
         yield* bus.publish(SessionEvent.RootAdded, { sessionID: input.sessionID, directory })
         return directory
       }),
       removeRoot: Effect.fn("Session.removeRoot")(function* (input) {
         const session = yield* result.get(input.sessionID)
         // Lexical resolution: a root may be removed after its directory is deleted.
-        const directory = AbsolutePath.make(FileAccess.resolvePath(session.location.directory, input.directory.trim()))
-        if (!session.roots?.includes(directory)) return directory
-        yield* bus.publish(SessionEvent.RootRemoved, { sessionID: input.sessionID, directory })
-        return directory
+        const lexical = AbsolutePath.make(FileAccess.resolvePath(session.location.directory, input.directory.trim()))
+        const canonical = AbsolutePath.make(yield* fs.resolve(lexical))
+        let match: AbsolutePath | undefined
+        for (const existing of session.roots ?? []) {
+          if (existing === lexical || existing === canonical || (yield* fs.resolve(existing)) === canonical) {
+            match = existing
+            break
+          }
+        }
+        if (match === undefined) return lexical
+        yield* bus.publish(SessionEvent.RootRemoved, { sessionID: input.sessionID, directory: match })
+        return match
       }),
       compact: (input) => sessions.operations.compact(input.sessionID, input),
       wait: sessions.operations.wait,
