@@ -27,20 +27,17 @@ import { testEffect } from "./lib/effect"
 import { host } from "./plugin/host"
 
 function watched(directories: string[]): Watcher.WatchInput[] {
-  return directories.flatMap((directory) =>
-    InstructionDiscovery.filenames({ claude: true }).map((name) => ({
-      path: path.join(directory, name),
-      type: "file",
-    })),
-  )
+  return directories.map((directory) => ({
+    path: directory,
+    type: "entries",
+    names: InstructionDiscovery.filenames({ claude: true }).toSorted(),
+  }))
 }
 
 function watchedGlobal(global: string, home: string): Watcher.WatchInput[] {
   return [
-    ...InstructionDiscovery.filenames({ claude: false }).map(
-      (name) => ({ path: path.join(global, name), type: "file" }) as const,
-    ),
-    { path: path.join(home, ".claude", "CLAUDE.md"), type: "file" },
+    { path: global, type: "entries", names: InstructionDiscovery.filenames({ claude: false }).toSorted() },
+    { path: path.join(home, ".claude"), type: "entries", names: ["CLAUDE.md"] },
   ]
 }
 
@@ -258,10 +255,7 @@ describe("ConfigInstructionPlugin.Plugin", () => {
             ...watchedGlobal(global, home),
             ...watched([directory, path.join(project, "packages"), project, shared, home]),
           ])
-          expect(yield* watcher.subscriptions()).not.toContainEqual({
-            path: path.join(tmp.path, "AGENTS.md"),
-            type: "file",
-          })
+          expect((yield* watcher.subscriptions()).map((subscription) => subscription.path)).not.toContain(tmp.path)
           const initialized = yield* readInitial(yield* discovery.load())
           expect(initialized.text).toBe(
             [
@@ -630,10 +624,9 @@ describe("ConfigInstructionPlugin.Plugin", () => {
             const discovery = yield* start()
             const watcher = yield* Watcher.Test
             expect(yield* watcher.subscriptions()).toEqual([
-              { path: path.join(global, "AGENTS.md"), type: "file" },
-              { path: path.join(home, ".claude", "CLAUDE.md"), type: "file" },
-              { path: path.join(directory, "AGENTS.md"), type: "file" },
-              { path: path.join(directory, "CLAUDE.md"), type: "file" },
+              { path: global, type: "entries", names: ["AGENTS.md"] },
+              { path: path.join(home, ".claude"), type: "entries", names: ["CLAUDE.md"] },
+              { path: directory, type: "entries", names: ["AGENTS.md", "CLAUDE.md"] },
             ])
             expect((yield* readInitial(yield* discovery.load())).text).toBe(
               `Instructions from: ${path.join(directory, "AGENTS.md")}\nproject`,
